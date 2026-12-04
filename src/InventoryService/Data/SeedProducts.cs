@@ -1,8 +1,7 @@
 namespace InventorySystem.InventoryService.Data;
 
 /// <summary>
-/// Dữ liệu mẫu tạm thời của tuần 1, dùng để kiểm tra đường gRPC thông suốt.
-/// Tuần 2 sẽ thay bằng Inventory DB (PostgreSQL + EF Core).
+/// Dữ liệu sản phẩm mẫu, được ghi vào Inventory DB lần đầu khởi động (khi bảng Products còn trống).
 /// </summary>
 public static class SeedProducts
 {
@@ -14,5 +13,7 @@ public static class SeedProducts
         new("P002", "SKU-MS-01", "Chuột không dây", 120, 0),
         new("P003", "SKU-MN-24", "Màn hình 24 inch", 15, 0),
         new("P004", "SKU-HP-01", "Tai nghe", 0, 0),
+        new("P005", "SKU-SSD-512", "Ổ cứng SSD 512GB", 30, 0),
+        new("P006", "SKU-WC-01", "Webcam Full HD", 8, 0),
     ];
 }
