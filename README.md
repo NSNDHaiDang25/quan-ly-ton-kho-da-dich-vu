@@ -51,6 +51,7 @@ Kiểm tra:
 ```bash
 curl http://localhost:5020/health
 curl http://localhost:5020/products
+curl http://localhost:5010/health      # Inventory Service + trạng thái kết nối DB
 ```
 
 Chạy client:
@@ -69,6 +70,25 @@ dotnet run --project src/OrderService       # http://localhost:5020
 dotnet run --project src/Client
 ```
 
+## Cơ sở dữ liệu Inventory (EF Core)
+
+Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp dụng migration và seed sản phẩm mẫu nếu bảng `Products` đang trống (bật/tắt bằng `Database__ApplyMigrationsOnStartup`, `Database__SeedSampleData`).
+
+| Bảng | Nội dung |
+|---|---|
+| `Products` | `Id`, `Sku` (duy nhất), `Name`, `AvailableQuantity`, `ReservedQuantity` (ràng buộc `>= 0`), `UpdatedAt` |
+| `StockReservations` | Giữ hàng theo đơn: `OrderId`, `ProductId`, `Quantity`, `Status` (`Reserved`/`Released`); cặp (`OrderId`, `ProductId`) duy nhất |
+
+Tạo migration mới sau khi sửa model:
+
+```bash
+dotnet tool restore
+dotnet ef migrations add <TenMigration> --project src/InventoryService --output-dir Data/Migrations
+dotnet ef migrations has-pending-model-changes --project src/InventoryService
+```
+
+Muốn xoá sạch dữ liệu và seed lại: `docker compose down -v` rồi `docker compose up --build`.
+
 ## Cấu hình
 
 Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appsettings.json` (giá trị mặc định khi chạy local) và biến môi trường trong `docker-compose.yml` / `.env`.
@@ -78,6 +98,8 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `Services__InventoryGrpcUrl` | Địa chỉ gRPC của Inventory Service (trong Docker: `http://inventory-service:8081`) |
 | `ConnectionStrings__InventoryDb` | Chuỗi kết nối Inventory DB |
 | `ConnectionStrings__OrderDb` | Chuỗi kết nối Order DB |
+| `Database__ApplyMigrationsOnStartup` | Inventory tự áp dụng migration khi khởi động (mặc định `true`) |
+| `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
 | `ORDER_API_URL` | Địa chỉ Order API cho Client |
 
 ## Cấu trúc thư mục
@@ -96,4 +118,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 1** - khung hệ thống, gRPC contract, Docker, `GET /products` chạy xuyên suốt qua gRPC.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 2** - Inventory DB (EF Core + PostgreSQL) với bảng `Products`, `StockReservations`; `GetProducts` và `CheckStock` đọc dữ liệu thật từ DB.
