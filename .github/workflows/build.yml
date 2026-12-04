@@ -9,18 +9,38 @@ jobs:
   dotnet:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       - name: Restore
         run: dotnet restore InventorySystem.slnx
       - name: Build
         run: dotnet build InventorySystem.slnx -c Release --no-restore
+      - name: Restore dotnet tools
+        run: dotnet tool restore
+      - name: Kiểm tra migration khớp với model (Inventory DB)
+        run: dotnet ef migrations has-pending-model-changes --project src/InventoryService --configuration Release --no-build
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Build Docker images
-        run: docker compose build
+      - uses: actions/checkout@v5
+      - name: Build image và khởi động hệ thống
+        run: docker compose up -d --build
+      - name: Smoke test - GET /products qua Order API -> gRPC -> Inventory DB
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost:5020/products -o products.json; then break; fi
+            echo "Chờ Order API... ($i)"
+            sleep 3
+          done
+          jq . products.json
+          test "$(jq length products.json)" -ge 4
+          curl -fsS http://localhost:5010/health | jq .
+      - name: Log các container khi lỗi
+        if: failure()
+        run: docker compose logs
+      - name: Dừng hệ thống
+        if: always()
+        run: docker compose down -v
