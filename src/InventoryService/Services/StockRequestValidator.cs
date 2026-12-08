@@ -5,7 +5,7 @@ namespace InventorySystem.InventoryService.Services;
 
 /// <summary>
 /// Kiểm tra và chuẩn hoá danh sách dòng hàng gửi tới Inventory Service.
-/// Dùng chung cho CheckStock và (các tuần sau) ReserveStock.
+/// Dùng chung cho CheckStock và ReserveStock.
 /// </summary>
 public static class StockRequestValidator
 {
@@ -39,6 +39,25 @@ public static class StockRequestValidator
         }
 
         return merged;
+    }
+
+    /// <summary>
+    /// Kiểm tra order_id gửi kèm ReserveStock/ReleaseStock (khoá dùng để giữ và hoàn trả hàng theo đơn).
+    /// </summary>
+    public static string RequireOrderId(string? orderId)
+    {
+        if (string.IsNullOrWhiteSpace(orderId))
+        {
+            throw Invalid("order_id không được để trống.");
+        }
+
+        var trimmed = orderId.Trim();
+        if (trimmed.Length > 64)
+        {
+            throw Invalid("order_id dài tối đa 64 ký tự.");
+        }
+
+        return trimmed;
     }
 
     private static RpcException Invalid(string message)
