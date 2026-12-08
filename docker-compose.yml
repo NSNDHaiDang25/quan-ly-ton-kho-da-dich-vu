@@ -63,6 +63,11 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
       Urls: http://0.0.0.0:8080
       Services__InventoryGrpcUrl: http://inventory-service:8081
+      Services__InventoryTimeoutSeconds: ${INVENTORY_TIMEOUT_SECONDS:-5}
+      Services__InventoryMaxAttempts: ${INVENTORY_MAX_ATTEMPTS:-4}
+      OrderProcessing__MaxAttempts: ${ORDER_MAX_ATTEMPTS:-5}
+      OrderProcessing__RetryDelaySeconds: ${ORDER_RETRY_DELAY_SECONDS:-10}
+      OrderProcessing__RecoveryIntervalSeconds: ${ORDER_RECOVERY_INTERVAL_SECONDS:-10}
       ConnectionStrings__OrderDb: Host=order-db;Port=5432;Database=${ORDER_DB_NAME:-order_db};Username=${ORDER_DB_USER:-order};Password=${ORDER_DB_PASSWORD:-order_pw}
     ports:
       - "${ORDER_API_PORT:-5020}:8080"
