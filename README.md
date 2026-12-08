@@ -93,14 +93,29 @@ Kiểm thử nhanh toàn bộ luồng (cần `curl`, `jq`; chạy trên dữ li�
 ./scripts/smoke-test.sh http://localhost:5020
 ```
 
+Kiểm thử đặt hàng đồng thời (30 đơn cùng lúc cho sản phẩm `P006` còn 8 cái → đúng 8 đơn `Confirmed`, tồn kho không âm) và gọi trực tiếp gRPC (cần [grpcurl](https://github.com/fullstorydev/grpcurl)):
+
+```bash
+./scripts/concurrency-test.sh http://localhost:5020 P006 30
+./scripts/grpc-test.sh localhost:5011
+```
+
 ## Cơ sở dữ liệu Inventory (EF Core)
 
 Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp dụng migration và seed sản phẩm mẫu nếu bảng `Products` đang trống (bật/tắt bằng `Database__ApplyMigrationsOnStartup`, `Database__SeedSampleData`).
 
 | Bảng | Nội dung |
 |---|---|
-| `Products` | `Id`, `Sku` (duy nhất), `Name`, `AvailableQuantity`, `ReservedQuantity` (ràng buộc `>= 0`), `UpdatedAt` |
+| `Products` | `Id`, `Sku` (duy nhất), `Name`, `AvailableQuantity`, `ReservedQuantity` (ràng buộc `>= 0`), `UpdatedAt`; cột hệ thống `xmin` làm concurrency token |
 | `StockReservations` | Giữ hàng theo đơn: `OrderId`, `ProductId`, `Quantity`, `Status` (`Reserved`/`Released`); cặp (`OrderId`, `ProductId`) duy nhất |
+
+### Giữ hàng khi nhiều đơn đồng thời
+
+- `ReserveStock` đọc sản phẩm, kiểm tra đủ hàng rồi trừ `AvailableQuantity`, cộng `ReservedQuantity` và ghi `StockReservations` trong **một transaction**. Thiếu bất kỳ sản phẩm nào thì không giữ dòng nào.
+- **Optimistic concurrency**: lệnh `UPDATE` kèm điều kiện `xmin` như lúc đọc. Nếu đơn khác đã sửa cùng sản phẩm, EF Core báo `DbUpdateConcurrencyException`; service đọc lại số liệu mới và thử lại (tối đa 10 lần, chờ ngắn ngẫu nhiên). Ràng buộc `CHECK (AvailableQuantity >= 0)` là lớp bảo vệ cuối.
+- **Idempotent theo `order_id`**: nếu đơn đã có dòng giữ hàng thì trả lại kết quả cũ, không trừ kho lần hai (Order Service có thể gọi lại an toàn khi retry). Chỉ mục duy nhất (`OrderId`, `ProductId`) chặn trường hợp hai yêu cầu trùng chạy song song.
+- `ReleaseStock` hoàn trả các dòng đang `Reserved` của đơn về kho và chuyển sang `Released`; gọi lại không cộng thêm. Đơn đã hoàn trả thì `ReserveStock` lại với cùng `order_id` trả lỗi `FailedPrecondition`.
+- Order Service gọi `ReleaseStock` để **bù trừ** khi đã giữ hàng nhưng không hoàn tất được đơn (lưu Order DB lỗi, hoặc hết thời gian chờ phản hồi `ReserveStock`).
 
 ## Cơ sở dữ liệu Order (EF Core)
 
@@ -147,7 +162,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client
-├── scripts/smoke-test.sh           # Kiểm thử nhanh hệ thống đang chạy
+├── scripts/                        # smoke-test, concurrency-test, grpc-test
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -155,4 +170,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 3** - Order DB (`Orders`, `OrderItems`), `POST /orders` và `GET /orders/{id}`; Order Service gọi `ReserveStock` để giữ hàng, từ chối đơn khi không đủ hàng.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 4** - giữ/trừ tồn kho an toàn khi nhiều đơn đồng thời (transaction + optimistic concurrency), `ReserveStock` idempotent theo `order_id`, `ReleaseStock` hoàn trả hàng khi xử lý lỗi.
