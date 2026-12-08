@@ -21,6 +21,8 @@ jobs:
         run: dotnet tool restore
       - name: Kiểm tra migration khớp với model (Inventory DB)
         run: dotnet ef migrations has-pending-model-changes --project src/InventoryService --configuration Release --no-build
+      - name: Kiểm tra migration khớp với model (Order DB)
+        run: dotnet ef migrations has-pending-model-changes --project src/OrderService --configuration Release --no-build
 
   docker:
     runs-on: ubuntu-latest
@@ -28,15 +30,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Build image và khởi động hệ thống
         run: docker compose up -d --build
-      - name: Smoke test - GET /products qua Order API -> gRPC -> Inventory DB
+      - name: Smoke test - xem sản phẩm, tạo đơn, tra cứu đơn
+        run: ./scripts/smoke-test.sh http://localhost:5020
+      - name: Health check các service
         run: |
-          for i in $(seq 1 40); do
-            if curl -fsS http://localhost:5020/products -o products.json; then break; fi
-            echo "Chờ Order API... ($i)"
-            sleep 3
-          done
-          jq . products.json
-          test "$(jq length products.json)" -ge 4
+          curl -fsS http://localhost:5020/health | jq .
           curl -fsS http://localhost:5010/health | jq .
       - name: Log các container khi lỗi
         if: failure()
