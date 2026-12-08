@@ -15,4 +15,19 @@ public sealed class InventoryClient(InventoryGrpc.InventoryGrpcClient grpc, ILog
         logger.LogInformation("Inventory trả về {Count} sản phẩm", reply.Products.Count);
         return reply.Products;
     }
+
+    /// <summary>
+    /// Yêu cầu Inventory giữ hàng cho đơn. order_id là khoá để Inventory nhận biết đơn khi gọi lại.
+    /// </summary>
+    public async Task<ReserveStockReply> ReserveStockAsync(
+        Guid orderId, IEnumerable<(string ProductId, int Quantity)> items, CancellationToken ct)
+    {
+        var request = new ReserveStockRequest { OrderId = orderId.ToString() };
+        request.Items.AddRange(items.Select(i => new OrderLine { ProductId = i.ProductId, Quantity = i.Quantity }));
+
+        logger.LogInformation("Gọi gRPC Inventory.ReserveStock cho đơn {OrderId} ({LineCount} dòng hàng)", orderId, request.Items.Count);
+        var reply = await grpc.ReserveStockAsync(request, cancellationToken: ct);
+        logger.LogInformation("Inventory.ReserveStock đơn {OrderId}: {Result}", orderId, reply.Success ? "đã giữ hàng" : "không đủ hàng");
+        return reply;
+    }
 }
