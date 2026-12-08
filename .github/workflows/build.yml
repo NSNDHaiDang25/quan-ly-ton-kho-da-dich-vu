@@ -28,10 +28,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Cài grpcurl
+        run: go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.3 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build image và khởi động hệ thống
         run: docker compose up -d --build
       - name: Smoke test - xem sản phẩm, tạo đơn, tra cứu đơn
         run: ./scripts/smoke-test.sh http://localhost:5020
+      - name: gRPC test - ReserveStock idempotent, ReleaseStock
+        run: ./scripts/grpc-test.sh localhost:5011
+      - name: Concurrency test - 30 đơn đồng thời cho sản phẩm còn 8 cái
+        run: ./scripts/concurrency-test.sh http://localhost:5020 P006 30
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
