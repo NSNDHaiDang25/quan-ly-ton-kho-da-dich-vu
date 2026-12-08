@@ -48,6 +48,9 @@ public sealed class OrderProcessor(
                 .ToList(),
         };
 
+        // Mọi log trong luồng xử lý đơn (kể cả log của InventoryClient) đều kèm OrderId.
+        using var scope = BeginOrderScope(logger, order.Id);
+
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
         logger.LogInformation("Đã lưu đơn {OrderId} (Pending), {LineCount} dòng hàng", order.Id, order.Items.Count);
@@ -170,6 +173,10 @@ public sealed class OrderProcessor(
             return false;
         }
     }
+
+    /// <summary>Mở logging scope gắn OrderId cho các log ghi trong phạm vi using.</summary>
+    public static IDisposable? BeginOrderScope(ILogger logger, Guid orderId)
+        => logger.BeginScope(new Dictionary<string, object> { ["OrderId"] = orderId });
 
     private TimeSpan RetryDelay(int attempts)
         => TimeSpan.FromSeconds(Math.Min(Options.RetryDelaySeconds * attempts, Options.MaxRetryDelaySeconds));

@@ -75,6 +75,7 @@ public sealed class OrderRecoveryWorker(
                 continue;
             }
 
+            using var logScope = OrderProcessor.BeginOrderScope(logger, order.Id);
             try
             {
                 logger.LogInformation("Worker: xử lý lại đơn {OrderId} ({Status}, đã thử {Attempts} lần)",

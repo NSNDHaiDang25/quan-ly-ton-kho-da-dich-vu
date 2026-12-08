@@ -91,6 +91,7 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
     public override async Task<ReserveStockReply> ReserveStock(ReserveStockRequest request, ServerCallContext context)
     {
         var orderId = StockRequestValidator.RequireOrderId(request.OrderId);
+        using var logScope = logger.BeginScope(new Dictionary<string, object> { ["OrderId"] = orderId });
         var requested = StockRequestValidator.MergeLines(request.Items);
         var ct = context.CancellationToken;
 
@@ -183,6 +184,7 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
     public override async Task<ReleaseStockReply> ReleaseStock(ReleaseStockRequest request, ServerCallContext context)
     {
         var orderId = StockRequestValidator.RequireOrderId(request.OrderId);
+        using var logScope = logger.BeginScope(new Dictionary<string, object> { ["OrderId"] = orderId });
         var ct = context.CancellationToken;
 
         for (var attempt = 1; attempt <= MaxConcurrencyAttempts; attempt++)

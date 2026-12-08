@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Grpc.Core;
 using InventorySystem.Contracts.Inventory;
 using Microsoft.Extensions.Options;
 
@@ -34,9 +36,20 @@ public sealed class InventoryClient(
         request.Items.AddRange(items.Select(i => new OrderLine { ProductId = i.ProductId, Quantity = i.Quantity }));
 
         logger.LogInformation("Gọi gRPC Inventory.ReserveStock cho đơn {OrderId} ({LineCount} dòng hàng)", orderId, request.Items.Count);
-        var reply = await grpc.ReserveStockAsync(request, deadline: Deadline, cancellationToken: ct);
-        logger.LogInformation("Inventory.ReserveStock đơn {OrderId}: {Result}", orderId, reply.Success ? "đã giữ hàng" : "không đủ hàng");
-        return reply;
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            var reply = await grpc.ReserveStockAsync(request, deadline: Deadline, cancellationToken: ct);
+            logger.LogInformation("Inventory.ReserveStock đơn {OrderId}: {Result} sau {ElapsedMs:0} ms",
+                orderId, reply.Success ? "đã giữ hàng" : "không đủ hàng", Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            return reply;
+        }
+        catch (RpcException ex)
+        {
+            logger.LogWarning("Inventory.ReserveStock đơn {OrderId} lỗi {StatusCode} sau {ElapsedMs:0} ms",
+                orderId, ex.StatusCode, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            throw;
+        }
     }
 
     /// <summary>
