@@ -27,6 +27,9 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
             b.Property(p => p.Sku).HasMaxLength(64).IsRequired();
             b.Property(p => p.Name).HasMaxLength(200).IsRequired();
             b.HasIndex(p => p.Sku).IsUnique();
+
+            // Optimistic concurrency: Npgsql ánh xạ thuộc tính uint IsRowVersion sang cột hệ thống xmin.
+            b.Property(p => p.Version).IsRowVersion();
         });
 
         modelBuilder.Entity<StockReservation>(b =>
