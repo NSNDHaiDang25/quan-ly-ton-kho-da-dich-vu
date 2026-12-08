@@ -24,7 +24,9 @@ public sealed class OrderDbContext(DbContextOptions<OrderDbContext> options) : D
             b.Property(o => o.StatusReason).HasMaxLength(1000);
             b.Property(o => o.ReservationId).HasMaxLength(64);
 
-            b.HasIndex(o => o.Status);
+            b.Property(o => o.Version).IsRowVersion();
+
+            b.HasIndex(o => new { o.Status, o.NextRetryAt });
             b.HasIndex(o => o.CreatedAt);
 
             b.HasMany(o => o.Items)

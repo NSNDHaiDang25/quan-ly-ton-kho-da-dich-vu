@@ -35,6 +35,9 @@ jobs:
       - name: Cài grpcurl
         run: go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.3 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build image và khởi động hệ thống
+        env:
+          ORDER_RETRY_DELAY_SECONDS: 3
+          ORDER_RECOVERY_INTERVAL_SECONDS: 2
         run: docker compose up -d --build
       - name: Smoke test - xem sản phẩm, tạo đơn, tra cứu đơn
         run: ./scripts/smoke-test.sh http://localhost:5020
@@ -42,6 +45,8 @@ jobs:
         run: ./scripts/grpc-test.sh localhost:5011
       - name: Concurrency test - 30 đơn đồng thời cho sản phẩm còn 8 cái
         run: ./scripts/concurrency-test.sh http://localhost:5020 P006 30
+      - name: Fault test - dừng Inventory, đơn Failed rồi tự thử lại thành Confirmed
+        run: ./scripts/fault-test.sh http://localhost:5020
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
