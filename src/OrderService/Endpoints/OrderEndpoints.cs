@@ -14,7 +14,7 @@ public static class OrderEndpoints
     private const int MaxLinesPerOrder = 50;
     private const int MaxQuantityPerLine = 10_000;
 
-    public sealed record ProductDto(string Id, string Sku, string Name, int AvailableQuantity);
+    public sealed record ProductDto(string Id, string Sku, string Name, int AvailableQuantity, int ReservedQuantity);
 
     public sealed record CreateOrderLine(string? ProductId, int Quantity);
 
@@ -46,7 +46,7 @@ public static class OrderEndpoints
         try
         {
             var products = await inventory.GetProductsAsync(ct);
-            return Results.Ok(products.Select(p => new ProductDto(p.Id, p.Sku, p.Name, p.AvailableQuantity)));
+            return Results.Ok(products.Select(p => new ProductDto(p.Id, p.Sku, p.Name, p.AvailableQuantity, p.ReservedQuantity)));
         }
         catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
         {

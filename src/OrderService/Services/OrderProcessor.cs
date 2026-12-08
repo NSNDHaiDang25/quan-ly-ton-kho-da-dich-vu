@@ -10,6 +10,7 @@ namespace InventorySystem.OrderService.Services;
 /// 1. Lưu đơn vào Order DB với trạng thái Pending.
 /// 2. Gọi Inventory.ReserveStock qua gRPC.
 /// 3. Cập nhật trạng thái: Confirmed (giữ được hàng), Rejected (thiếu hàng), Failed (lỗi khi gọi Inventory).
+/// Khi đã giữ hàng mà xử lý tiếp bị lỗi, gọi ReleaseStock để hoàn trả (bù trừ).
 /// </summary>
 public sealed class OrderProcessor(
     OrderDbContext db,
@@ -70,18 +71,53 @@ public sealed class OrderProcessor(
                 SetStatus(order, OrderStatus.Rejected, DescribeShortages(reply));
             }
         }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted)
         {
-            logger.LogError(ex, "Không gọi được Inventory Service khi xử lý đơn {OrderId}", order.Id);
-            SetStatus(order, OrderStatus.Failed, "Inventory Service tạm thời không khả dụng.");
+            logger.LogError(ex, "Không giữ được hàng cho đơn {OrderId}: {StatusCode}", order.Id, ex.StatusCode);
+            SetStatus(order, OrderStatus.Failed, ex.StatusCode == StatusCode.Aborted
+                ? "Tồn kho đang được cập nhật đồng thời, vui lòng đặt lại."
+                : "Inventory Service tạm thời không khả dụng.");
+
+            // Hết thời gian chờ: Inventory có thể đã giữ hàng nhưng phản hồi không về kịp.
+            // Hoàn trả để đơn Failed không giữ hàng của đơn khác.
+            if (ex.StatusCode == StatusCode.DeadlineExceeded)
+            {
+                await TryReleaseAsync(order.Id);
+            }
         }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument)
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument or StatusCode.FailedPrecondition)
         {
             SetStatus(order, OrderStatus.Rejected, ex.Status.Detail);
         }
 
-        await db.SaveChangesAsync(CancellationToken.None);
+        try
+        {
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (order.Status == OrderStatus.Confirmed)
+        {
+            // Đã giữ hàng nhưng không lưu được trạng thái đơn (Order DB lỗi): hoàn trả hàng để tồn kho không bị giữ "treo".
+            logger.LogError(ex, "Không lưu được đơn {OrderId} sau khi đã giữ hàng, hoàn trả hàng", order.Id);
+            await TryReleaseAsync(order.Id);
+            throw;
+        }
+
         logger.LogInformation("Đơn {OrderId} chuyển sang {Status}", order.Id, order.Status);
+    }
+
+    /// <summary>
+    /// Hoàn trả hàng đã giữ cho đơn (bù trừ khi xử lý lỗi). Lỗi khi hoàn trả chỉ ghi log, không ném ra ngoài.
+    /// </summary>
+    private async Task TryReleaseAsync(Guid orderId)
+    {
+        try
+        {
+            await inventory.ReleaseStockAsync(orderId, CancellationToken.None);
+        }
+        catch (RpcException ex)
+        {
+            logger.LogError(ex, "Không hoàn trả được hàng cho đơn {OrderId}, cần kiểm tra lại tồn kho", orderId);
+        }
     }
 
     private void SetStatus(Order order, OrderStatus status, string? reason)

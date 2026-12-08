@@ -30,4 +30,15 @@ public sealed class InventoryClient(InventoryGrpc.InventoryGrpcClient grpc, ILog
         logger.LogInformation("Inventory.ReserveStock đơn {OrderId}: {Result}", orderId, reply.Success ? "đã giữ hàng" : "không đủ hàng");
         return reply;
     }
+
+    /// <summary>
+    /// Yêu cầu Inventory hoàn trả số lượng đã giữ cho đơn. Gọi nhiều lần vẫn an toàn (idempotent).
+    /// </summary>
+    public async Task<ReleaseStockReply> ReleaseStockAsync(Guid orderId, CancellationToken ct)
+    {
+        logger.LogInformation("Gọi gRPC Inventory.ReleaseStock cho đơn {OrderId}", orderId);
+        var reply = await grpc.ReleaseStockAsync(new ReleaseStockRequest { OrderId = orderId.ToString() }, cancellationToken: ct);
+        logger.LogInformation("Inventory.ReleaseStock đơn {OrderId}: {Message}", orderId, reply.Message);
+        return reply;
+    }
 }
