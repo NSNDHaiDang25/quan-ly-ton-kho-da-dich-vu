@@ -51,7 +51,9 @@ builder.Services
     });
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<InventoryClient>();
+builder.Services.Configure<OrderProcessingOptions>(builder.Configuration.GetSection(OrderProcessingOptions.SectionName));
 builder.Services.AddScoped<OrderProcessor>();
+builder.Services.AddHostedService<OrderRecoveryWorker>();
 builder.Services.AddProblemDetails();
 
 var app = builder.Build();

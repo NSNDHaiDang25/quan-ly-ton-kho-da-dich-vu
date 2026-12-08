@@ -2,22 +2,28 @@ using Grpc.Core;
 using InventorySystem.Contracts.Inventory;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Data.Entities;
+using Microsoft.Extensions.Options;
 
 namespace InventorySystem.OrderService.Services;
 
 /// <summary>
 /// Luồng xử lý một đơn hàng:
 /// 1. Lưu đơn vào Order DB với trạng thái Pending.
-/// 2. Gọi Inventory.ReserveStock qua gRPC.
-/// 3. Cập nhật trạng thái: Confirmed (giữ được hàng), Rejected (thiếu hàng), Failed (lỗi khi gọi Inventory).
-/// Khi đã giữ hàng mà xử lý tiếp bị lỗi, gọi ReleaseStock để hoàn trả (bù trừ).
+/// 2. Gọi Inventory.ReserveStock qua gRPC (có deadline và retry, xem InventoryClient).
+/// 3. Cập nhật trạng thái: Confirmed (giữ được hàng), Rejected (thiếu hàng), Failed (Inventory không phản hồi).
+/// Đơn Failed được OrderRecoveryWorker thử lại sau (ReserveStock idempotent theo order_id nên gọi lại an toàn);
+/// hết số lần thử thì gọi ReleaseStock hoàn trả phần hàng có thể đã giữ rồi dừng.
+/// Khi đã giữ hàng mà không lưu được đơn, cũng gọi ReleaseStock để hoàn trả (bù trừ).
 /// </summary>
 public sealed class OrderProcessor(
     OrderDbContext db,
     InventoryClient inventory,
+    IOptions<OrderProcessingOptions> options,
     TimeProvider time,
     ILogger<OrderProcessor> logger)
 {
+    private OrderProcessingOptions Options => options.Value;
+
     public sealed record NewOrderLine(string ProductId, int Quantity);
 
     public async Task<Order> CreateAsync(string customerName, IEnumerable<NewOrderLine> lines, CancellationToken ct)
@@ -46,48 +52,23 @@ public sealed class OrderProcessor(
         await db.SaveChangesAsync(ct);
         logger.LogInformation("Đã lưu đơn {OrderId} (Pending), {LineCount} dòng hàng", order.Id, order.Items.Count);
 
-        await ReserveAsync(order);
+        await ProcessAsync(order);
         return order;
     }
 
     /// <summary>
-    /// Gọi ReserveStock và lưu kết quả. Không dùng CancellationToken của request HTTP
-    /// để đơn vẫn được cập nhật trạng thái kể cả khi client ngắt kết nối giữa chừng.
+    /// Xử lý (hoặc xử lý lại) một đơn Pending/Failed: gọi ReserveStock nếu còn lượt thử, ngược lại hoàn trả hàng và dừng.
+    /// Không dùng CancellationToken của request HTTP để đơn vẫn được cập nhật kể cả khi client ngắt kết nối giữa chừng.
     /// </summary>
-    private async Task ReserveAsync(Order order)
+    public async Task ProcessAsync(Order order)
     {
-        try
+        if (order.ProcessingAttempts >= Options.MaxAttempts)
         {
-            var reply = await inventory.ReserveStockAsync(
-                order.Id, order.Items.Select(i => (i.ProductId, i.Quantity)), CancellationToken.None);
-
-            if (reply.Success)
-            {
-                SetStatus(order, OrderStatus.Confirmed, reason: null);
-                order.ReservationId = reply.ReservationId;
-            }
-            else
-            {
-                SetStatus(order, OrderStatus.Rejected, DescribeShortages(reply));
-            }
+            await GiveUpAsync(order);
         }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted)
+        else
         {
-            logger.LogError(ex, "Không giữ được hàng cho đơn {OrderId}: {StatusCode}", order.Id, ex.StatusCode);
-            SetStatus(order, OrderStatus.Failed, ex.StatusCode == StatusCode.Aborted
-                ? "Tồn kho đang được cập nhật đồng thời, vui lòng đặt lại."
-                : "Inventory Service tạm thời không khả dụng.");
-
-            // Hết thời gian chờ: Inventory có thể đã giữ hàng nhưng phản hồi không về kịp.
-            // Hoàn trả để đơn Failed không giữ hàng của đơn khác.
-            if (ex.StatusCode == StatusCode.DeadlineExceeded)
-            {
-                await TryReleaseAsync(order.Id);
-            }
-        }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument or StatusCode.FailedPrecondition)
-        {
-            SetStatus(order, OrderStatus.Rejected, ex.Status.Detail);
+            await ReserveAsync(order);
         }
 
         try
@@ -102,28 +83,102 @@ public sealed class OrderProcessor(
             throw;
         }
 
-        logger.LogInformation("Đơn {OrderId} chuyển sang {Status}", order.Id, order.Status);
+        logger.LogInformation("Đơn {OrderId} chuyển sang {Status} (lần thử {Attempt}/{MaxAttempts}{Retry})",
+            order.Id, order.Status, order.ProcessingAttempts, Options.MaxAttempts,
+            order.NextRetryAt is null ? "" : $", thử lại lúc {order.NextRetryAt:HH:mm:ss}");
+    }
+
+    private async Task ReserveAsync(Order order)
+    {
+        order.ProcessingAttempts++;
+
+        try
+        {
+            var reply = await inventory.ReserveStockAsync(
+                order.Id, order.Items.Select(i => (i.ProductId, i.Quantity)), CancellationToken.None);
+
+            if (reply.Success)
+            {
+                SetFinalStatus(order, OrderStatus.Confirmed, reason: null);
+                order.ReservationId = reply.ReservationId;
+            }
+            else
+            {
+                SetFinalStatus(order, OrderStatus.Rejected, DescribeShortages(reply));
+            }
+        }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted)
+        {
+            // Lỗi tạm thời (Inventory dừng, quá tải, mạng chập chờn). Với DeadlineExceeded, Inventory có thể
+            // đã giữ hàng nhưng phản hồi không về kịp: lần thử lại sẽ nhận kết quả cũ nhờ ReserveStock idempotent.
+            logger.LogWarning("Không giữ được hàng cho đơn {OrderId} (lần {Attempt}/{MaxAttempts}): {StatusCode} {Detail}",
+                order.Id, order.ProcessingAttempts, Options.MaxAttempts, ex.StatusCode, ex.Status.Detail);
+
+            if (order.ProcessingAttempts < Options.MaxAttempts)
+            {
+                var delay = RetryDelay(order.ProcessingAttempts);
+                order.Status = OrderStatus.Failed;
+                order.StatusReason = $"Inventory Service tạm thời không khả dụng ({ex.StatusCode}). " +
+                    $"Hệ thống sẽ tự thử lại sau {delay.TotalSeconds:0} giây (đã thử {order.ProcessingAttempts}/{Options.MaxAttempts} lần).";
+                order.NextRetryAt = time.GetUtcNow().Add(delay);
+                order.UpdatedAt = time.GetUtcNow();
+            }
+            else
+            {
+                await GiveUpAsync(order);
+            }
+        }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument or StatusCode.FailedPrecondition)
+        {
+            SetFinalStatus(order, OrderStatus.Rejected, ex.Status.Detail);
+        }
+    }
+
+    /// <summary>
+    /// Hết số lần thử: đơn dừng ở Failed. Gọi ReleaseStock để chắc chắn không còn hàng bị giữ cho đơn
+    /// (trường hợp một lần gọi trước đã giữ được hàng nhưng bị timeout). Nếu chưa hoàn trả được, worker sẽ thử lại sau.
+    /// </summary>
+    private async Task GiveUpAsync(Order order)
+    {
+        var released = await TryReleaseAsync(order.Id);
+
+        order.Status = OrderStatus.Failed;
+        order.UpdatedAt = time.GetUtcNow();
+        order.StatusReason = $"Không giữ được hàng sau {order.ProcessingAttempts} lần thử do Inventory Service không khả dụng. Vui lòng đặt lại đơn."
+            + (released ? "" : " (Đang chờ hoàn trả hàng đã giữ.)");
+        order.NextRetryAt = released ? null : time.GetUtcNow().Add(TimeSpan.FromSeconds(Options.MaxRetryDelaySeconds));
+
+        if (released)
+        {
+            logger.LogWarning("Đơn {OrderId} dừng ở Failed sau {Attempts} lần thử", order.Id, order.ProcessingAttempts);
+        }
     }
 
     /// <summary>
     /// Hoàn trả hàng đã giữ cho đơn (bù trừ khi xử lý lỗi). Lỗi khi hoàn trả chỉ ghi log, không ném ra ngoài.
     /// </summary>
-    private async Task TryReleaseAsync(Guid orderId)
+    private async Task<bool> TryReleaseAsync(Guid orderId)
     {
         try
         {
             await inventory.ReleaseStockAsync(orderId, CancellationToken.None);
+            return true;
         }
         catch (RpcException ex)
         {
-            logger.LogError(ex, "Không hoàn trả được hàng cho đơn {OrderId}, cần kiểm tra lại tồn kho", orderId);
+            logger.LogError(ex, "Không hoàn trả được hàng cho đơn {OrderId}", orderId);
+            return false;
         }
     }
 
-    private void SetStatus(Order order, OrderStatus status, string? reason)
+    private TimeSpan RetryDelay(int attempts)
+        => TimeSpan.FromSeconds(Math.Min(Options.RetryDelaySeconds * attempts, Options.MaxRetryDelaySeconds));
+
+    private void SetFinalStatus(Order order, OrderStatus status, string? reason)
     {
         order.Status = status;
         order.StatusReason = reason;
+        order.NextRetryAt = null;
         order.UpdatedAt = time.GetUtcNow();
     }
 

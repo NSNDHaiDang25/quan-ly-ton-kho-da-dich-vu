@@ -28,6 +28,8 @@ public static class OrderEndpoints
         string Status,
         string? Reason,
         string? ReservationId,
+        int ProcessingAttempts,
+        DateTimeOffset? NextRetryAt,
         DateTimeOffset CreatedAt,
         DateTimeOffset UpdatedAt,
         IReadOnlyList<OrderItemDto> Items);
@@ -57,7 +59,7 @@ public static class OrderEndpoints
 
     /// <summary>
     /// Tạo đơn hàng. Mã trả về theo trạng thái cuối của đơn:
-    /// 201 Confirmed, 409 Rejected (không đủ hàng), 503 Failed (Inventory không khả dụng).
+    /// 201 Confirmed, 409 Rejected (không đủ hàng), 503 Failed (Inventory không khả dụng, hệ thống sẽ tự thử lại).
     /// Trong mọi trường hợp đơn đều đã được lưu và tra cứu được qua GET /orders/{id}.
     /// </summary>
     private static async Task<IResult> CreateOrder(CreateOrderRequest? request, OrderProcessor processor, CancellationToken ct)
@@ -147,6 +149,8 @@ public static class OrderEndpoints
         order.Status.ToString(),
         order.StatusReason,
         order.ReservationId,
+        order.ProcessingAttempts,
+        order.NextRetryAt,
         order.CreatedAt,
         order.UpdatedAt,
         order.Items.Select(i => new OrderItemDto(i.ProductId, i.Quantity)).ToList());
