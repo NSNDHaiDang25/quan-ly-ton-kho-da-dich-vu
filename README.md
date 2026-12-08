@@ -29,9 +29,26 @@ REST (Order API):
 | Method | Đường dẫn | Mô tả |
 |---|---|---|
 | `GET` | `/products` | Danh sách sản phẩm và tồn kho (lấy từ Inventory qua gRPC) |
-| `POST` | `/orders` | Tạo đơn hàng |
+| `POST` | `/orders` | Tạo đơn hàng, giữ hàng bên Inventory qua gRPC `ReserveStock` |
 | `GET` | `/orders/{id}` | Tra cứu trạng thái đơn hàng |
-| `GET` | `/health` | Kiểm tra service |
+| `GET` | `/health` | Kiểm tra service và kết nối Order DB |
+
+Ví dụ tạo đơn:
+
+```bash
+curl -X POST http://localhost:5020/orders \
+  -H "Content-Type: application/json" \
+  -d '{"customerName":"Nguyễn Văn A","items":[{"productId":"P001","quantity":2}]}'
+```
+
+Mã trả về của `POST /orders` theo trạng thái đơn (đơn luôn được lưu và tra cứu được bằng `GET /orders/{id}`):
+
+| HTTP | Trạng thái đơn | Ý nghĩa |
+|---|---|---|
+| `201 Created` | `Confirmed` | Inventory đã giữ đủ hàng |
+| `409 Conflict` | `Rejected` | Không đủ hàng (`reason` ghi rõ sản phẩm thiếu) |
+| `503 Service Unavailable` | `Failed` | Không gọi được Inventory Service |
+| `400 Bad Request` | - | Dữ liệu đầu vào sai, đơn không được tạo |
 
 gRPC (`inventory.v1.InventoryGrpc`): `GetProducts`, `CheckStock`, `ReserveStock`, `ReleaseStock`.
 
@@ -70,6 +87,12 @@ dotnet run --project src/OrderService       # http://localhost:5020
 dotnet run --project src/Client
 ```
 
+Kiểm thử nhanh toàn bộ luồng (cần `curl`, `jq`; chạy trên dữ liệu mới sau `docker compose down -v`):
+
+```bash
+./scripts/smoke-test.sh http://localhost:5020
+```
+
 ## Cơ sở dữ liệu Inventory (EF Core)
 
 Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp dụng migration và seed sản phẩm mẫu nếu bảng `Products` đang trống (bật/tắt bằng `Database__ApplyMigrationsOnStartup`, `Database__SeedSampleData`).
@@ -79,12 +102,25 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 | `Products` | `Id`, `Sku` (duy nhất), `Name`, `AvailableQuantity`, `ReservedQuantity` (ràng buộc `>= 0`), `UpdatedAt` |
 | `StockReservations` | Giữ hàng theo đơn: `OrderId`, `ProductId`, `Quantity`, `Status` (`Reserved`/`Released`); cặp (`OrderId`, `ProductId`) duy nhất |
 
+## Cơ sở dữ liệu Order (EF Core)
+
+Order Service dùng CSDL riêng (`order-db`), tự áp dụng migration khi khởi động (`Database__ApplyMigrationsOnStartup`).
+
+| Bảng | Nội dung |
+|---|---|
+| `Orders` | `Id`, `CustomerName`, `Status` (`Pending`/`Confirmed`/`Rejected`/`Failed`), `StatusReason`, `ReservationId`, `CreatedAt`, `UpdatedAt` |
+| `OrderItems` | `OrderId`, `ProductId` (mã sản phẩm bên Inventory), `Quantity` (`> 0`); cặp (`OrderId`, `ProductId`) duy nhất |
+
+Luồng tạo đơn: lưu đơn `Pending` → gọi `ReserveStock(order_id, items)` → `Confirmed` nếu giữ được hàng, `Rejected` nếu thiếu hàng, `Failed` nếu không gọi được Inventory.
+
 Tạo migration mới sau khi sửa model:
 
 ```bash
 dotnet tool restore
 dotnet ef migrations add <TenMigration> --project src/InventoryService --output-dir Data/Migrations
+dotnet ef migrations add <TenMigration> --project src/OrderService --output-dir Data/Migrations
 dotnet ef migrations has-pending-model-changes --project src/InventoryService
+dotnet ef migrations has-pending-model-changes --project src/OrderService
 ```
 
 Muốn xoá sạch dữ liệu và seed lại: `docker compose down -v` rồi `docker compose up --build`.
@@ -98,7 +134,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `Services__InventoryGrpcUrl` | Địa chỉ gRPC của Inventory Service (trong Docker: `http://inventory-service:8081`) |
 | `ConnectionStrings__InventoryDb` | Chuỗi kết nối Inventory DB |
 | `ConnectionStrings__OrderDb` | Chuỗi kết nối Order DB |
-| `Database__ApplyMigrationsOnStartup` | Inventory tự áp dụng migration khi khởi động (mặc định `true`) |
+| `Database__ApplyMigrationsOnStartup` | Service tự áp dụng migration khi khởi động (mặc định `true`) |
 | `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
 | `ORDER_API_URL` | Địa chỉ Order API cho Client |
 
@@ -111,6 +147,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client
+├── scripts/smoke-test.sh           # Kiểm thử nhanh hệ thống đang chạy
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -118,4 +155,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 2** - Inventory DB (EF Core + PostgreSQL) với bảng `Products`, `StockReservations`; `GetProducts` và `CheckStock` đọc dữ liệu thật từ DB.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 3** - Order DB (`Orders`, `OrderItems`), `POST /orders` và `GET /orders/{id}`; Order Service gọi `ReserveStock` để giữ hàng, từ chối đơn khi không đủ hàng.
