@@ -9,6 +9,6 @@ Sinh viên: Chu Hải Đăng (dtc245200879)
 | 2 | Inventory DB: EF Core + Npgsql, bảng `Products`, `StockReservations`, migration + seed. Cài đặt `GetProducts`, `CheckStock` đọc từ DB. Service tự áp dụng migration khi khởi động (có thử lại khi DB chưa sẵn sàng); `/health` kiểm tra kết nối DB. CI kiểm tra migration khớp model và smoke test bằng Docker Compose. | Đã xong |
 | 3 | Order DB: bảng `Orders`, `OrderItems`, trạng thái (`Pending`, `Confirmed`, `Rejected`, `Failed`). Cài đặt `POST /orders`, `GET /orders/{id}`. Gọi `ReserveStock` khi tạo đơn; từ chối đơn khi không đủ hàng. Client tạo đơn, tra cứu đơn. CI chạy `scripts/smoke-test.sh`. | Đã xong |
 | 4 | Giữ/trừ tồn kho an toàn khi nhiều đơn đồng thời (transaction + optimistic concurrency); `ReserveStock` idempotent theo `order_id`; `ReleaseStock` khi xử lý lỗi. CI kiểm thử 30 đơn đồng thời và gọi trực tiếp gRPC bằng grpcurl. | Đã xong |
-| 5 | Khả năng chịu lỗi: timeout/deadline, retry gRPC, xử lý khi Inventory Service tạm dừng (đơn chuyển `Failed`/thử lại); logging theo luồng xử lý. | |
+| 5 | Khả năng chịu lỗi: timeout/deadline, retry gRPC, xử lý khi Inventory Service tạm dừng (đơn chuyển `Failed`/thử lại); logging theo luồng xử lý. Worker `OrderRecoveryWorker` tự thử lại đơn `Failed`; CI chạy `scripts/fault-test.sh` (dừng/bật lại Inventory). | Đã xong |
 | 6 | Hoàn thiện Client (tạo đơn, tra cứu đơn, xem tồn kho); kịch bản demo; kiểm thử. | |
 | 7 | Mở rộng (tuỳ chọn): Correlation ID, health check, structured logging. Viết báo cáo, sơ đồ kiến trúc, hoàn thiện README. | |

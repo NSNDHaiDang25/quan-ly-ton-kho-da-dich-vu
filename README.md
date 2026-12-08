@@ -47,7 +47,7 @@ Mã trả về của `POST /orders` theo trạng thái đơn (đơn luôn đư�
 |---|---|---|
 | `201 Created` | `Confirmed` | Inventory đã giữ đủ hàng |
 | `409 Conflict` | `Rejected` | Không đủ hàng (`reason` ghi rõ sản phẩm thiếu) |
-| `503 Service Unavailable` | `Failed` | Không gọi được Inventory Service |
+| `503 Service Unavailable` | `Failed` | Không gọi được Inventory Service; hệ thống tự thử lại (`nextRetryAt`) |
 | `400 Bad Request` | - | Dữ liệu đầu vào sai, đơn không được tạo |
 
 gRPC (`inventory.v1.InventoryGrpc`): `GetProducts`, `CheckStock`, `ReserveStock`, `ReleaseStock`.
@@ -100,6 +100,13 @@ Kiểm thử đặt hàng đồng thời (30 đơn cùng lúc cho sản phẩm `
 ./scripts/grpc-test.sh localhost:5011
 ```
 
+Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`:
+
+```bash
+ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 docker compose up -d --build
+./scripts/fault-test.sh http://localhost:5020
+```
+
 ## Cơ sở dữ liệu Inventory (EF Core)
 
 Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp dụng migration và seed sản phẩm mẫu nếu bảng `Products` đang trống (bật/tắt bằng `Database__ApplyMigrationsOnStartup`, `Database__SeedSampleData`).
@@ -117,16 +124,33 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 - `ReleaseStock` hoàn trả các dòng đang `Reserved` của đơn về kho và chuyển sang `Released`; gọi lại không cộng thêm. Đơn đã hoàn trả thì `ReserveStock` lại với cùng `order_id` trả lỗi `FailedPrecondition`.
 - Order Service gọi `ReleaseStock` để **bù trừ** khi đã giữ hàng nhưng không hoàn tất được đơn (lưu Order DB lỗi, hoặc hết thời gian chờ phản hồi `ReserveStock`).
 
+## Khả năng chịu lỗi
+
+| Cơ chế | Cách làm | Cấu hình |
+|---|---|---|
+| Timeout/deadline | Mỗi lời gọi gRPC từ Order sang Inventory có deadline; Inventory treo thì trả `DeadlineExceeded`, không giữ request HTTP mãi | `Services__InventoryTimeoutSeconds` (5) |
+| Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ tăng dần (0,3s → 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4) |
+| Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi: đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__RecoveryIntervalSeconds` (10) |
+| Dừng có kiểm soát | Hết số lần thử: gọi `ReleaseStock` hoàn trả phần hàng có thể đã giữ (trường hợp timeout sau khi Inventory đã giữ), đơn dừng ở `Failed` | - |
+| Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại | `OrderProcessing__StalePendingSeconds` |
+| Ghi đè đồng thời | Cột `xmin` của `Orders` là concurrency token, request và worker không ghi đè trạng thái của nhau | - |
+
+Log theo luồng xử lý: console log một dòng, có thời gian và scope `OrderId` ở cả Order Service và Inventory Service, nên lọc được toàn bộ log của một đơn:
+
+```bash
+docker compose logs order-service inventory-service | grep <order-id>
+```
+
 ## Cơ sở dữ liệu Order (EF Core)
 
 Order Service dùng CSDL riêng (`order-db`), tự áp dụng migration khi khởi động (`Database__ApplyMigrationsOnStartup`).
 
 | Bảng | Nội dung |
 |---|---|
-| `Orders` | `Id`, `CustomerName`, `Status` (`Pending`/`Confirmed`/`Rejected`/`Failed`), `StatusReason`, `ReservationId`, `CreatedAt`, `UpdatedAt` |
+| `Orders` | `Id`, `CustomerName`, `Status` (`Pending`/`Confirmed`/`Rejected`/`Failed`), `StatusReason`, `ReservationId`, `ProcessingAttempts`, `NextRetryAt`, `CreatedAt`, `UpdatedAt`; cột hệ thống `xmin` làm concurrency token |
 | `OrderItems` | `OrderId`, `ProductId` (mã sản phẩm bên Inventory), `Quantity` (`> 0`); cặp (`OrderId`, `ProductId`) duy nhất |
 
-Luồng tạo đơn: lưu đơn `Pending` → gọi `ReserveStock(order_id, items)` → `Confirmed` nếu giữ được hàng, `Rejected` nếu thiếu hàng, `Failed` nếu không gọi được Inventory.
+Luồng tạo đơn: lưu đơn `Pending` → gọi `ReserveStock(order_id, items)` → `Confirmed` nếu giữ được hàng, `Rejected` nếu thiếu hàng, `Failed` nếu không gọi được Inventory (worker tự thử lại).
 
 Tạo migration mới sau khi sửa model:
 
@@ -151,6 +175,8 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `ConnectionStrings__OrderDb` | Chuỗi kết nối Order DB |
 | `Database__ApplyMigrationsOnStartup` | Service tự áp dụng migration khi khởi động (mặc định `true`) |
 | `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
+| `Services__InventoryTimeoutSeconds`, `Services__InventoryMaxAttempts` | Deadline và số lần gọi gRPC tối đa sang Inventory |
+| `OrderProcessing__*` | Số lần thử, giãn cách thử lại, chu kỳ worker (xem mục Khả năng chịu lỗi) |
 | `ORDER_API_URL` | Địa chỉ Order API cho Client |
 
 ## Cấu trúc thư mục
@@ -162,7 +188,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client
-├── scripts/                        # smoke-test, concurrency-test, grpc-test
+├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -170,4 +196,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 4** - giữ/trừ tồn kho an toàn khi nhiều đơn đồng thời (transaction + optimistic concurrency), `ReserveStock` idempotent theo `order_id`, `ReleaseStock` hoàn trả hàng khi xử lý lỗi.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 5** - khả năng chịu lỗi: deadline và retry gRPC, đơn `Failed` được worker tự thử lại khi Inventory hoạt động trở lại, log theo luồng xử lý đơn.
