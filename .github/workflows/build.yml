@@ -47,6 +47,8 @@ jobs:
         run: ./scripts/concurrency-test.sh http://localhost:5020 P006 30
       - name: Fault test - dừng Inventory, đơn Failed rồi tự thử lại thành Confirmed
         run: ./scripts/fault-test.sh http://localhost:5020
+      - name: Retry exhausted test - hết lượt thử, đơn dừng ở Failed và hàng được hoàn trả
+        run: ./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
