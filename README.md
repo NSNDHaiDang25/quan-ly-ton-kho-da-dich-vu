@@ -107,6 +107,12 @@ ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 docker compose up 
 ./scripts/fault-test.sh http://localhost:5020
 ```
 
+Kiểm thử hết số lần thử: script tự khởi động lại `order-service` với `ORDER_MAX_ATTEMPTS=2`, dừng Inventory, chờ đơn hết lượt; khi Inventory bật lại, mô phỏng hàng đã bị giữ do một lần gọi bị timeout rồi kiểm tra worker gọi `ReleaseStock` (đơn dừng ở `Failed`, `nextRetryAt = null`, tồn kho trở về như cũ). Cuối cùng khôi phục `order-service` với cấu hình gốc:
+
+```bash
+./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
+```
+
 ## Cơ sở dữ liệu Inventory (EF Core)
 
 Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp dụng migration và seed sản phẩm mẫu nếu bảng `Products` đang trống (bật/tắt bằng `Database__ApplyMigrationsOnStartup`, `Database__SeedSampleData`).
@@ -188,7 +194,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client
-├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test
+├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
