@@ -130,8 +130,8 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 |---|---|---|
 | Timeout/deadline | Mỗi lời gọi gRPC từ Order sang Inventory có deadline; Inventory treo thì trả `DeadlineExceeded`, không giữ request HTTP mãi | `Services__InventoryTimeoutSeconds` (5) |
 | Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ tăng dần (0,3s → 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4) |
-| Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi: đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__RecoveryIntervalSeconds` (10) |
-| Dừng có kiểm soát | Hết số lần thử: gọi `ReleaseStock` hoàn trả phần hàng có thể đã giữ (trường hợp timeout sau khi Inventory đã giữ), đơn dừng ở `Failed` | - |
+| Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi: đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__MaxRetryDelaySeconds` (60), `OrderProcessing__RecoveryIntervalSeconds` (10) |
+| Dừng có kiểm soát | Hết số lần thử: gọi `ReleaseStock` hoàn trả phần hàng có thể đã giữ (trường hợp timeout sau khi Inventory đã giữ), đơn dừng ở `Failed` với `nextRetryAt = null`. Nếu lúc đó Inventory vẫn dừng thì đơn chờ `MaxRetryDelaySeconds` rồi worker gọi `ReleaseStock` lại | `OrderProcessing__MaxRetryDelaySeconds` (60) |
 | Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại | `OrderProcessing__StalePendingSeconds` |
 | Ghi đè đồng thời | Cột `xmin` của `Orders` là concurrency token, request và worker không ghi đè trạng thái của nhau | - |
 
