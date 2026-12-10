@@ -45,6 +45,59 @@ public static class ConsoleView
         Console.WriteLine();
     }
 
+    /// <summary>
+    /// Thông tin đơn hàng: trạng thái (kèm giải thích), lý do, số lần thử, lịch thử lại và bảng các dòng hàng.
+    /// </summary>
+    public static void Order(OrderDto order)
+    {
+        Field("Mã đơn", order.Id.ToString());
+        Field("Khách hàng", order.CustomerName);
+        Console.Write(Label("Trạng thái"));
+        WriteColored(StatusLabel(order), StatusColor(order.Status));
+        Console.WriteLine($" ({order.Status})");
+        if (!string.IsNullOrWhiteSpace(order.Reason)) Field("Lý do", order.Reason);
+        if (!string.IsNullOrWhiteSpace(order.ReservationId)) Field("Mã giữ hàng", order.ReservationId);
+        Field("Số lần xử lý", order.ProcessingAttempts.ToString());
+        if (order.NextRetryAt is { } nextRetryAt) Field("Thử lại lúc", FormatTime(nextRetryAt));
+        Field("Tạo lúc", FormatTime(order.CreatedAt));
+        Field("Cập nhật lúc", FormatTime(order.UpdatedAt));
+
+        var table = new ConsoleTable(("STT", true), ("Mã sản phẩm", false), ("Số lượng", true));
+        for (var i = 0; i < order.Items.Count; i++)
+        {
+            table.AddRow(i + 1, order.Items[i].ProductId, order.Items[i].Quantity);
+        }
+
+        Console.WriteLine("Dòng hàng:");
+        table.Write(Console.Out);
+        Console.WriteLine($"Tổng: {order.Items.Count} dòng hàng, {order.Items.Sum(i => i.Quantity)} sản phẩm.");
+    }
+
+    /// <summary>Giải thích trạng thái đơn bằng tiếng Việt.</summary>
+    public static string StatusLabel(OrderDto order) => order.Status switch
+    {
+        "Pending" => "Đang xử lý",
+        "Confirmed" => "Đã xác nhận, hàng đã được giữ",
+        "Rejected" => "Bị từ chối",
+        "Failed" when order.NextRetryAt is not null => "Chưa xử lý được, hệ thống sẽ tự thử lại",
+        "Failed" => "Thất bại, đã dừng thử lại",
+        _ => order.Status,
+    };
+
+    private static ConsoleColor StatusColor(string status) => status switch
+    {
+        "Confirmed" => ConsoleColor.Green,
+        "Rejected" => ConsoleColor.Red,
+        "Failed" => ConsoleColor.Yellow,
+        _ => ConsoleColor.Cyan,
+    };
+
+    private const int LabelWidth = 13;
+
+    private static string Label(string label) => label.PadRight(LabelWidth) + ": ";
+
+    private static void Field(string label, string value) => Console.WriteLine(Label(label) + value);
+
     /// <summary>Thời điểm theo giờ máy chạy client, dạng dd/MM/yyyy HH:mm:ss.</summary>
     public static string FormatTime(DateTimeOffset time) => time.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss");
 

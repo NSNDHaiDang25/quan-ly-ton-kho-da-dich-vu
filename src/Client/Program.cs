@@ -117,12 +117,16 @@ async Task CreateOrderAsync()
     }
 
     var result = await api.CreateOrderAsync(new CreateOrderRequest(customerName, items));
-    Print(result);
+    // Đơn được lưu cả khi bị từ chối (409) hoặc Inventory không khả dụng (503): vẫn hiển thị đơn để xem lý do.
     if (result.Value is { } order)
     {
+        ConsoleView.Order(order);
         lastOrderId = order.Id;
-        Console.WriteLine($"Mã đơn: {order.Id} (dùng chức năng 4 để tra cứu)");
+        Console.WriteLine($"(Dùng chức năng 4 và bấm Enter để tra cứu lại đơn {order.Id})");
+        return;
     }
+
+    Print(result);
 }
 
 async Task GetOrderAsync()
@@ -140,7 +144,14 @@ async Task GetOrderAsync()
         return;
     }
 
-    Print(await api.GetOrderAsync(orderId));
+    var result = await api.GetOrderAsync(orderId);
+    if (result.IsSuccess)
+    {
+        ConsoleView.Order(result.Value!);
+        return;
+    }
+
+    Print(result);
 }
 
 void Print<T>(ApiResult<T> result) where T : class
