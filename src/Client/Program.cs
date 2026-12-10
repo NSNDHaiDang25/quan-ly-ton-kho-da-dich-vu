@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Json;
 using InventorySystem.Client.Api;
 using InventorySystem.Client.Views;
 
@@ -21,7 +20,6 @@ var timeoutSeconds = int.TryParse(Environment.GetEnvironmentVariable("ORDER_API_
     NumberStyles.Integer, CultureInfo.InvariantCulture, out var t) && t > 0 ? t : 15;
 
 using var api = new OrderApiClient(baseUri, TimeSpan.FromSeconds(timeoutSeconds));
-var json = new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true };
 Guid? lastOrderId = null;
 
 Console.WriteLine("=== Client - Hệ thống quản lý tồn kho đa dịch vụ ===");
@@ -72,7 +70,7 @@ async Task ShowHealthAsync()
         return;
     }
 
-    Print(result);
+    ConsoleView.Error(result);
 }
 
 async Task ShowProductsAsync()
@@ -84,7 +82,7 @@ async Task ShowProductsAsync()
         return;
     }
 
-    Print(result);
+    ConsoleView.Error(result);
 }
 
 async Task CreateOrderAsync()
@@ -103,11 +101,12 @@ async Task CreateOrderAsync()
         var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2 || !int.TryParse(parts[1], out var quantity))
         {
-            Console.WriteLine("  Sai định dạng, nhập lại.");
+            Console.WriteLine("  Sai định dạng, cần '<mã sản phẩm> <số lượng>' (ví dụ: P001 2). Nhập lại.");
             continue;
         }
 
-        items.Add(new CreateOrderLine(parts[0], quantity));
+        // Mã sản phẩm trong Inventory viết hoa (P001...), cho phép người dùng gõ chữ thường.
+        items.Add(new CreateOrderLine(parts[0].ToUpperInvariant(), quantity));
     }
 
     if (items.Count == 0)
@@ -121,12 +120,13 @@ async Task CreateOrderAsync()
     if (result.Value is { } order)
     {
         ConsoleView.Order(order);
+        ConsoleView.OrderOutcome(result.StatusCode!.Value);
         lastOrderId = order.Id;
         Console.WriteLine($"(Dùng chức năng 4 và bấm Enter để tra cứu lại đơn {order.Id})");
         return;
     }
 
-    Print(result);
+    ConsoleView.Error(result);
 }
 
 async Task GetOrderAsync()
@@ -140,7 +140,7 @@ async Task GetOrderAsync()
     }
     else if (!Guid.TryParse(input, out orderId))
     {
-        Console.WriteLine("Mã đơn không hợp lệ.");
+        ConsoleView.WriteLineColored("Mã đơn không hợp lệ: cần dạng GUID, ví dụ 0193a1b2-0000-7000-8000-000000000000.", ConsoleColor.Red);
         return;
     }
 
@@ -151,26 +151,5 @@ async Task GetOrderAsync()
         return;
     }
 
-    Print(result);
-}
-
-void Print<T>(ApiResult<T> result) where T : class
-{
-    if (!result.HasResponse)
-    {
-        Console.WriteLine(result.TransportError);
-        return;
-    }
-
-    Console.WriteLine($"HTTP {result.StatusCode}");
-    if (string.IsNullOrWhiteSpace(result.Body)) return;
-    try
-    {
-        using var doc = JsonDocument.Parse(result.Body);
-        Console.WriteLine(JsonSerializer.Serialize(doc.RootElement, json));
-    }
-    catch (JsonException)
-    {
-        Console.WriteLine(result.Body);
-    }
+    ConsoleView.Error(result);
 }

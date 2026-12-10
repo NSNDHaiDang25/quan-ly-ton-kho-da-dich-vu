@@ -73,6 +73,111 @@ public static class ConsoleView
         Console.WriteLine($"Tổng: {order.Items.Count} dòng hàng, {order.Items.Sum(i => i.Quantity)} sản phẩm.");
     }
 
+    /// <summary>Dòng kết luận sau khi tạo đơn, theo mã HTTP của POST /orders (201/409/503).</summary>
+    public static void OrderOutcome(int statusCode)
+    {
+        switch (statusCode)
+        {
+            case 201:
+                WriteLineColored("Tạo đơn thành công (HTTP 201): Inventory đã giữ đủ hàng.", ConsoleColor.Green);
+                break;
+            case 409:
+                WriteLineColored("Đơn bị từ chối (HTTP 409): không đủ hàng, xem lý do ở trên. Tồn kho không thay đổi.", ConsoleColor.Red);
+                break;
+            case 503:
+                WriteLineColored("Inventory Service tạm thời không khả dụng (HTTP 503). Đơn đã được lưu ở trạng thái Failed, " +
+                                 "hệ thống sẽ tự thử lại; tra cứu lại đơn sau ít phút.", ConsoleColor.Yellow);
+                break;
+            default:
+                Console.WriteLine($"HTTP {statusCode}");
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Thông báo lỗi rõ ràng cho một lời gọi không thành công: mất kết nối/hết thời gian chờ,
+    /// 400 (liệt kê từng trường sai), 404, 409, 503 và các lỗi phía máy chủ.
+    /// </summary>
+    public static void Error<T>(ApiResult<T> result) where T : class
+    {
+        if (!result.HasResponse)
+        {
+            WriteLineColored($"Lỗi kết nối: {result.TransportError}", ConsoleColor.Red);
+            Console.WriteLine("Kiểm tra Order Service đã chạy (docker compose up) và biến môi trường ORDER_API_URL.");
+            return;
+        }
+
+        var status = result.StatusCode!.Value;
+        var detail = result.Problem?.Detail ?? result.Problem?.Title;
+        switch (status)
+        {
+            case 400:
+                WriteLineColored("Dữ liệu không hợp lệ (HTTP 400), đơn hàng chưa được tạo:", ConsoleColor.Red);
+                var errors = result.Problem?.Errors;
+                if (errors is null || errors.Count == 0)
+                {
+                    Console.WriteLine($"  - {detail ?? "yêu cầu không đúng định dạng."}");
+                    break;
+                }
+
+                foreach (var (field, messages) in errors)
+                {
+                    foreach (var message in messages)
+                    {
+                        Console.WriteLine($"  - {FieldName(field)}: {message}");
+                    }
+                }
+
+                break;
+            case 404:
+                WriteLineColored($"Không tìm thấy (HTTP 404): {detail ?? "đường dẫn hoặc dữ liệu không tồn tại."}", ConsoleColor.Red);
+                break;
+            case 409:
+                WriteLineColored($"Xung đột dữ liệu (HTTP 409): {detail ?? "yêu cầu không thực hiện được với dữ liệu hiện tại."}", ConsoleColor.Red);
+                break;
+            case 503:
+                WriteLineColored($"Dịch vụ tạm thời không khả dụng (HTTP 503): {detail ?? "Inventory Service không phản hồi."}", ConsoleColor.Yellow);
+                Console.WriteLine("Hệ thống vẫn nhận đơn; thử lại sau ít phút khi Inventory Service hoạt động trở lại.");
+                break;
+            case >= 500:
+                WriteLineColored($"Lỗi phía máy chủ (HTTP {status}): {detail ?? "Order Service gặp sự cố."}", ConsoleColor.Red);
+                break;
+            default:
+                WriteLineColored($"Lỗi không mong đợi (HTTP {status}): {detail ?? Shorten(result.Body)}", ConsoleColor.Red);
+                break;
+        }
+    }
+
+    /// <summary>Tên trường tiếng Việt cho khoá lỗi của ValidationProblem, ví dụ items[0].quantity -> "Dòng 1 - số lượng".</summary>
+    private static string FieldName(string key)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(key, @"^items\[(\d+)\]\.(\w+)$");
+        if (match.Success && int.TryParse(match.Groups[1].Value, out var index))
+        {
+            var part = match.Groups[2].Value switch
+            {
+                "productId" => "mã sản phẩm",
+                "quantity" => "số lượng",
+                var other => other,
+            };
+            return $"Dòng {index + 1} - {part}";
+        }
+
+        return key switch
+        {
+            "customerName" => "Tên khách hàng",
+            "items" => "Dòng hàng",
+            "body" => "Nội dung yêu cầu",
+            _ => key,
+        };
+    }
+
+    private static string Shorten(string text)
+    {
+        text = text.Trim();
+        return text.Length == 0 ? "không có nội dung." : text.Length <= 200 ? text : text[..200] + "...";
+    }
+
     /// <summary>Giải thích trạng thái đơn bằng tiếng Việt.</summary>
     public static string StatusLabel(OrderDto order) => order.Status switch
     {
@@ -109,5 +214,11 @@ public static class ConsoleView
         Console.ForegroundColor = color;
         Console.Write(text);
         Console.ResetColor();
+    }
+
+    public static void WriteLineColored(string text, ConsoleColor color)
+    {
+        WriteColored(text, color);
+        Console.WriteLine();
     }
 }
