@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using InventorySystem.Client.Api;
+using InventorySystem.Client.Views;
 
 // Console client gọi Order API qua REST.
 // Cấu hình qua biến môi trường:
@@ -42,10 +43,10 @@ while (true)
     switch (choice)
     {
         case "1":
-            Print(await api.GetHealthAsync());
+            await ShowHealthAsync();
             break;
         case "2":
-            Print(await api.GetProductsAsync());
+            await ShowProductsAsync();
             break;
         case "3":
             await CreateOrderAsync();
@@ -60,6 +61,31 @@ while (true)
 }
 
 return 0;
+
+async Task ShowHealthAsync()
+{
+    var result = await api.GetHealthAsync();
+    // /health trả 503 kèm nội dung khi Order DB không kết nối được, nên hiển thị cả trường hợp đó.
+    if (result.Value is { } health)
+    {
+        ConsoleView.Health(health);
+        return;
+    }
+
+    Print(result);
+}
+
+async Task ShowProductsAsync()
+{
+    var result = await api.GetProductsAsync();
+    if (result.IsSuccess)
+    {
+        ConsoleView.Products(result.Value!);
+        return;
+    }
+
+    Print(result);
+}
 
 async Task CreateOrderAsync()
 {
