@@ -32,6 +32,9 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
       - name: Cài grpcurl
         run: go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.3 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build image và khởi động hệ thống
@@ -49,6 +52,8 @@ jobs:
         run: ./scripts/fault-test.sh http://localhost:5020
       - name: Retry exhausted test - hết lượt thử, đơn dừng ở Failed và hàng được hoàn trả
         run: ./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
+      - name: Client test - bảng tồn kho, hiển thị đơn, thông báo lỗi 400/404/409/503 và mất kết nối
+        run: ./scripts/client-test.sh http://localhost:5020
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
