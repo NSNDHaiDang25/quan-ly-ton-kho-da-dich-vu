@@ -75,9 +75,51 @@ Chạy client:
 
 ```bash
 dotnet run --project src/Client
-# hoặc chỉ định địa chỉ Order API
-ORDER_API_URL=http://localhost:5020 dotnet run --project src/Client
+# hoặc chỉ định địa chỉ Order API và thời gian chờ mỗi lời gọi
+ORDER_API_URL=http://localhost:5020 ORDER_API_TIMEOUT_SECONDS=15 dotnet run --project src/Client
 ```
+
+### Console Client
+
+Menu: `1` kiểm tra Order API, `2` xem tồn kho, `3` tạo đơn (nhập tên khách hàng rồi từng dòng `<mã sản phẩm> <số lượng>`, dòng trống để gửi), `4` tra cứu đơn (bấm Enter để xem lại đơn vừa tạo), `0` thoát. Dữ liệu hiển thị dạng bảng/nhãn tiếng Việt thay cho JSON thô:
+
+```
++------+-------------+------------------+-----+----------+
+| Mã   | SKU         | Tên              | Còn | Đang giữ |
++------+-------------+------------------+-----+----------+
+| P001 | SKU-KB-01   | Bàn phím cơ      |  50 |        0 |
+| P002 | SKU-MS-01   | Chuột không dây  | 120 |        0 |
+...
+6 sản phẩm, tổng còn 223, đang giữ cho đơn 0. Hết hàng: P004.
+```
+
+```
+Mã đơn       : 0193c1f2-...
+Khách hàng   : Nguyễn Văn A
+Trạng thái   : Đã xác nhận, hàng đã được giữ (Confirmed)
+Mã giữ hàng  : ...
+Số lần xử lý : 1
+Tạo lúc      : 10/12/2026 22:15:03
+Cập nhật lúc : 10/12/2026 22:15:03
+Dòng hàng:
++-----+-------------+----------+
+| STT | Mã sản phẩm | Số lượng |
++-----+-------------+----------+
+|   1 | P001        |        2 |
++-----+-------------+----------+
+Tổng: 1 dòng hàng, 2 sản phẩm.
+Tạo đơn thành công (HTTP 201): Inventory đã giữ đủ hàng.
+```
+
+Thông báo lỗi theo từng trường hợp:
+
+| Tình huống | Client hiển thị |
+|---|---|
+| `400` dữ liệu sai | "Dữ liệu không hợp lệ", liệt kê từng trường (vd. `Tên khách hàng`, `Dòng 1 - số lượng`) |
+| `404` không có đơn | "Không tìm thấy" kèm mã đơn |
+| `409` thiếu hàng | Thông tin đơn `Rejected` và lý do (sản phẩm thiếu), tồn kho không đổi |
+| `503` Inventory dừng | Xem tồn kho: "Dịch vụ tạm thời không khả dụng". Tạo đơn: đơn `Failed`, thời điểm thử lại, hệ thống tự xử lý lại |
+| Không kết nối được / quá thời gian chờ | "Lỗi kết nối", gợi ý kiểm tra Order Service và `ORDER_API_URL` |
 
 ### Chạy trực tiếp bằng .NET SDK (để debug)
 
@@ -105,6 +147,12 @@ Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), b�
 ```bash
 ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 docker compose up -d --build
 ./scripts/fault-test.sh http://localhost:5020
+```
+
+Kiểm thử Console Client (cần .NET SDK 10): script đưa lựa chọn menu qua stdin và kiểm tra bảng tồn kho, thông tin đơn, các thông báo lỗi `400/404/409/503`; có bước dừng/bật lại `inventory-service` và trỏ client tới địa chỉ sai:
+
+```bash
+./scripts/client-test.sh http://localhost:5020
 ```
 
 Kiểm thử hết số lần thử: script tự khởi động lại `order-service` với `ORDER_MAX_ATTEMPTS=2`, dừng Inventory, chờ đơn hết lượt; khi Inventory bật lại, mô phỏng hàng đã bị giữ do một lần gọi bị timeout rồi kiểm tra worker gọi `ReleaseStock` (đơn dừng ở `Failed`, `nextRetryAt = null`, tồn kho trở về như cũ). Cuối cùng khôi phục `order-service` với cấu hình gốc:
@@ -183,7 +231,8 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
 | `Services__InventoryTimeoutSeconds`, `Services__InventoryMaxAttempts` | Deadline và số lần gọi gRPC tối đa sang Inventory |
 | `OrderProcessing__*` | Số lần thử, giãn cách thử lại, chu kỳ worker (xem mục Khả năng chịu lỗi) |
-| `ORDER_API_URL` | Địa chỉ Order API cho Client |
+| `ORDER_API_URL` | Địa chỉ Order API cho Client (mặc định `http://localhost:5020`) |
+| `ORDER_API_TIMEOUT_SECONDS` | Thời gian chờ tối đa mỗi lời gọi của Client (mặc định 15 giây) |
 
 ## Cấu trúc thư mục
 
@@ -193,8 +242,8 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 ├── src/
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
-│   └── Client/                     # Console client
-├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test
+│   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng)
+├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -202,4 +251,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 5** - khả năng chịu lỗi: deadline và retry gRPC, đơn `Failed` được worker tự thử lại khi Inventory hoạt động trở lại, log theo luồng xử lý đơn.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); kiểm thử Client trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
