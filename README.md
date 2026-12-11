@@ -121,6 +121,39 @@ Thông báo lỗi theo từng trường hợp:
 | `503` Inventory dừng | Xem tồn kho: "Dịch vụ tạm thời không khả dụng". Tạo đơn: đơn `Failed`, thời điểm thử lại, hệ thống tự xử lý lại |
 | Không kết nối được / quá thời gian chờ | "Lỗi kết nối", gợi ý kiểm tra Order Service và `ORDER_API_URL` |
 
+### Client chế độ dòng lệnh
+
+Chạy client kèm tham số thì client thực hiện **một lệnh rồi thoát** (không hỏi gì), tiện cho script demo và CI; không có tham số thì vào menu tương tác như trên.
+
+```bash
+dotnet run --project src/Client -- help
+dotnet run --project src/Client -- products
+dotnet run --project src/Client -- order create --customer "Nguyễn Văn A" --item P001:2 --item P002:1
+dotnet run --project src/Client -- order get <mã đơn>
+dotnet run --project src/Client -- order get <mã đơn> --json | jq .status
+```
+
+| Lệnh | Mô tả |
+|---|---|
+| `health` | Kiểm tra Order API (`GET /health`) |
+| `products` | Bảng tồn kho (`GET /products`) |
+| `order create --customer <tên> --item <mã>:<số lượng> [--item ...]` | Tạo đơn (`POST /orders`); viết tắt `-c`, `-i`; cho phép dạng `--item=P001:2` |
+| `order get <mã đơn>` | Tra cứu đơn (`GET /orders/{id}`) |
+| `help`, `-h`, `--help` | Hướng dẫn |
+
+Tuỳ chọn `--json` in nguyên JSON Order API trả về thay cho bảng. Dữ liệu in ra stdout, thông báo lỗi in ra stderr. Mã thoát cho biết kết quả:
+
+| Mã thoát | Ý nghĩa |
+|---|---|
+| `0` | Thành công (đơn tạo ra đã `Confirmed`) |
+| `1` | Lỗi khác (HTTP 5xx khác 503, phản hồi không đọc được) |
+| `2` | Sai cú pháp lệnh/tham số (thiếu `--customer`, dòng hàng sai dạng `<mã>:<số lượng>`, mã đơn không phải GUID, `ORDER_API_URL` sai) |
+| `3` | Không kết nối được Order API hoặc hết thời gian chờ |
+| `4` | `400` dữ liệu không hợp lệ, đơn không được tạo |
+| `5` | `404` không tìm thấy đơn |
+| `6` | `409` đơn bị từ chối vì thiếu hàng (đơn `Rejected` vẫn được lưu) |
+| `7` | `503` dịch vụ tạm thời không khả dụng (khi tạo đơn: đơn `Failed`, hệ thống tự thử lại) |
+
 ### Chạy trực tiếp bằng .NET SDK (để debug)
 
 ```bash
@@ -153,6 +186,12 @@ Kiểm thử Console Client (cần .NET SDK 10): script đưa lựa chọn menu 
 
 ```bash
 ./scripts/client-test.sh http://localhost:5020
+```
+
+Kiểm thử Client chế độ dòng lệnh (cần .NET SDK 10): kiểm tra mã thoát, stdout/stderr của từng lệnh (sai cú pháp, tạo đơn thành công/thiếu hàng/dữ liệu sai, đơn không tồn tại, `--json`), dừng/bật lại `inventory-service` (mã `7`, đơn tự chuyển `Confirmed`) và sai địa chỉ Order API (mã `3`):
+
+```bash
+./scripts/cli-test.sh http://localhost:5020
 ```
 
 Kiểm thử hết số lần thử: script tự khởi động lại `order-service` với `ORDER_MAX_ATTEMPTS=2`, dừng Inventory, chờ đơn hết lượt; khi Inventory bật lại, mô phỏng hàng đã bị giữ do một lần gọi bị timeout rồi kiểm tra worker gọi `ReleaseStock` (đơn dừng ở `Failed`, `nextRetryAt = null`, tồn kho trở về như cũ). Cuối cùng khôi phục `order-service` với cấu hình gốc:
@@ -242,8 +281,8 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 ├── src/
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
-│   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng)
-├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test
+│   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
+├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test
 ├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -251,4 +290,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); kiểm thử Client trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác (`products`, `order create`, `order get`) với mã thoát theo kết quả; kiểm thử Client (menu và dòng lệnh) trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
