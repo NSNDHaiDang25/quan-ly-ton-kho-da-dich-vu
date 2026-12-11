@@ -54,6 +54,8 @@ jobs:
         run: ./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
       - name: Client test - bảng tồn kho, hiển thị đơn, thông báo lỗi 400/404/409/503 và mất kết nối
         run: ./scripts/client-test.sh http://localhost:5020
+      - name: CLI test - Client chế độ dòng lệnh (products, order create/get), mã thoát theo kết quả
+        run: ./scripts/cli-test.sh http://localhost:5020
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
