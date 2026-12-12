@@ -56,6 +56,11 @@ jobs:
         run: ./scripts/client-test.sh http://localhost:5020
       - name: CLI test - Client chế độ dòng lệnh (products, order create/get), mã thoát theo kết quả
         run: ./scripts/cli-test.sh http://localhost:5020
+      - name: Demo - xoá dữ liệu, chạy lần lượt các tình huống trong docs/DEMO.md bằng Client
+        env:
+          ORDER_RETRY_DELAY_SECONDS: 3
+          ORDER_RECOVERY_INTERVAL_SECONDS: 2
+        run: ./scripts/demo.sh --reset http://localhost:5020
       - name: Health check các service
         run: |
           curl -fsS http://localhost:5020/health | jq .
