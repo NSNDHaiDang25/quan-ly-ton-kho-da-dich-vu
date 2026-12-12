@@ -38,7 +38,9 @@ if (args.Length > 0)
 }
 
 var baseUrl = Environment.GetEnvironmentVariable("ORDER_API_URL") ?? "http://localhost:5020";
-if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri))
+// Chỉ nhận http/https: "localhost:5020" (thiếu http://) vẫn là URI tuyệt đối với scheme "localhost",
+// nhưng HttpClient sẽ ném ArgumentException khi gán BaseAddress.
+if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https"))
 {
     Console.Error.WriteLine($"ORDER_API_URL không hợp lệ: {baseUrl}");
     return ExitCodes.Usage;

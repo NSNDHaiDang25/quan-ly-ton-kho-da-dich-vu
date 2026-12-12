@@ -163,6 +163,13 @@ public static class ConsoleView
             return $"Dòng {index + 1} - {part}";
         }
 
+        // items[0]: cả dòng hàng bị trống (null).
+        var lineMatch = System.Text.RegularExpressions.Regex.Match(key, @"^items\[(\d+)\]$");
+        if (lineMatch.Success && int.TryParse(lineMatch.Groups[1].Value, out var lineIndex))
+        {
+            return $"Dòng {lineIndex + 1}";
+        }
+
         return key switch
         {
             "customerName" => "Tên khách hàng",
