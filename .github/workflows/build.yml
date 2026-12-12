@@ -26,6 +26,11 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    # Đặt ở cấp job để mọi lần docker compose up (kể cả khi script khởi động lại order-service hoặc demo --reset)
+    # đều dùng cùng cấu hình thử lại nhanh.
+    env:
+      ORDER_RETRY_DELAY_SECONDS: 3
+      ORDER_RECOVERY_INTERVAL_SECONDS: 2
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -38,9 +43,6 @@ jobs:
       - name: Cài grpcurl
         run: go install github.com/fullstorydev/grpcurl/cmd/grpcurl@v1.9.3 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build image và khởi động hệ thống
-        env:
-          ORDER_RETRY_DELAY_SECONDS: 3
-          ORDER_RECOVERY_INTERVAL_SECONDS: 2
         run: docker compose up -d --build
       - name: Smoke test - xem sản phẩm, tạo đơn, tra cứu đơn
         run: ./scripts/smoke-test.sh http://localhost:5020
@@ -48,7 +50,7 @@ jobs:
         run: ./scripts/grpc-test.sh localhost:5011
       - name: Concurrency test - 30 đơn đồng thời cho sản phẩm còn 8 cái
         run: ./scripts/concurrency-test.sh http://localhost:5020 P006 30
-      - name: Fault test - dừng Inventory, đơn Failed rồi tự thử lại thành Confirmed
+      - name: Fault test - dừng Inventory (service rồi DB), đơn Failed rồi tự thử lại thành Confirmed
         run: ./scripts/fault-test.sh http://localhost:5020
       - name: Retry exhausted test - hết lượt thử, đơn dừng ở Failed và hàng được hoàn trả
         run: ./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
@@ -57,9 +59,6 @@ jobs:
       - name: CLI test - Client chế độ dòng lệnh (products, order create/get), mã thoát theo kết quả
         run: ./scripts/cli-test.sh http://localhost:5020
       - name: Demo - xoá dữ liệu, chạy lần lượt các tình huống trong docs/DEMO.md bằng Client
-        env:
-          ORDER_RETRY_DELAY_SECONDS: 3
-          ORDER_RECOVERY_INTERVAL_SECONDS: 2
         run: ./scripts/demo.sh --reset http://localhost:5020
       - name: Health check các service
         run: |
