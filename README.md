@@ -184,7 +184,7 @@ Kiểm thử đặt hàng đồng thời (30 đơn cùng lúc cho sản phẩm `
 ./scripts/grpc-test.sh localhost:5011
 ```
 
-Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`:
+Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`; sau đó lặp lại với `inventory-db` bị dừng (Inventory vẫn chạy, `GET /products` và `POST /orders` trả `503` thay vì `500`):
 
 ```bash
 ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 docker compose up -d --build
@@ -231,11 +231,11 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 | Cơ chế | Cách làm | Cấu hình |
 |---|---|---|
 | Timeout/deadline | Mỗi lời gọi gRPC từ Order sang Inventory có deadline; Inventory treo thì trả `DeadlineExceeded`, không giữ request HTTP mãi | `Services__InventoryTimeoutSeconds` (5) |
-| Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ tăng dần (0,3s → 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4) |
-| Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi: đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__MaxRetryDelaySeconds` (60), `OrderProcessing__RecoveryIntervalSeconds` (10) |
+| Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ tăng dần (0,3s → 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4, tối thiểu 2) |
+| Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi (mọi mã lỗi gRPC trừ `InvalidArgument`/`FailedPrecondition`, kể cả `Unknown`/`Internal` khi Inventory mất kết nối Inventory DB): đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__MaxRetryDelaySeconds` (60), `OrderProcessing__RecoveryIntervalSeconds` (10) |
 | Dừng có kiểm soát | Hết số lần thử: gọi `ReleaseStock` hoàn trả phần hàng có thể đã giữ (trường hợp timeout sau khi Inventory đã giữ), đơn dừng ở `Failed` với `nextRetryAt = null`. Nếu lúc đó Inventory vẫn dừng thì đơn chờ `MaxRetryDelaySeconds` rồi worker gọi `ReleaseStock` lại | `OrderProcessing__MaxRetryDelaySeconds` (60) |
-| Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại | `OrderProcessing__StalePendingSeconds` |
-| Ghi đè đồng thời | Cột `xmin` của `Orders` là concurrency token, request và worker không ghi đè trạng thái của nhau | - |
+| Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại; mỗi lần quét tối đa `RecoveryBatchSize` đơn | `OrderProcessing__StalePendingSeconds` (60), `OrderProcessing__RecoveryBatchSize` (20) |
+| Ghi đè đồng thời | Cột `xmin` của `Orders` là concurrency token, request và worker không ghi đè trạng thái của nhau. Bên lưu sau gặp xung đột thì bỏ qua, không gọi `ReleaseStock` (bên lưu trước đã ghi `Confirmed` với cùng lần giữ hàng) | - |
 
 Log theo luồng xử lý: console log một dòng, có thời gian và scope `OrderId` ở cả Order Service và Inventory Service, nên lọc được toàn bộ log của một đơn:
 
