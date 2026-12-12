@@ -50,9 +50,11 @@ public static class OrderEndpoints
             var products = await inventory.GetProductsAsync(ct);
             return Results.Ok(products.Select(p => new ProductDto(p.Id, p.Sku, p.Name, p.AvailableQuantity, p.ReservedQuantity)));
         }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded)
+        catch (RpcException ex) when (ex.StatusCode is not StatusCode.Cancelled)
         {
-            logger.LogError(ex, "Không kết nối được Inventory Service");
+            // Unavailable/DeadlineExceeded (Inventory dừng, quá tải) và Unknown/Internal (Inventory gặp sự cố,
+            // ví dụ mất kết nối Inventory DB) đều là lỗi phía Inventory: trả 503 thay vì để lọt ra 500.
+            logger.LogError(ex, "Không lấy được danh sách sản phẩm từ Inventory Service ({StatusCode})", ex.StatusCode);
             return Results.Problem("Inventory Service tạm thời không khả dụng.", statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
@@ -129,6 +131,13 @@ public static class OrderEndpoints
         for (var i = 0; i < request.Items.Count; i++)
         {
             var line = request.Items[i];
+            if (line is null)
+            {
+                // JSON dạng "items": [null] - không có dòng hàng để kiểm tra tiếp.
+                errors[$"items[{i}]"] = ["Dòng hàng không được để trống."];
+                continue;
+            }
+
             if (string.IsNullOrWhiteSpace(line.ProductId) || line.ProductId.Trim().Length > 32)
             {
                 errors[$"items[{i}].productId"] = ["Mã sản phẩm không hợp lệ."];

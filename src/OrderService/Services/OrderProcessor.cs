@@ -2,6 +2,7 @@ using Grpc.Core;
 using InventorySystem.Contracts.Inventory;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Data.Entities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace InventorySystem.OrderService.Services;
@@ -22,6 +23,12 @@ public sealed class OrderProcessor(
     TimeProvider time,
     ILogger<OrderProcessor> logger)
 {
+    /// <summary>Độ dài tối đa của lý do trạng thái, khớp cột StatusReason (varchar(1000)) trong Order DB.</summary>
+    public const int MaxReasonLength = 1000;
+
+    /// <summary>Số sản phẩm thiếu liệt kê tối đa trong lý do từ chối; phần còn lại ghi "và N sản phẩm khác".</summary>
+    private const int MaxShortagesInReason = 10;
+
     private OrderProcessingOptions Options => options.Value;
 
     public sealed record NewOrderLine(string ProductId, int Quantity);
@@ -78,9 +85,11 @@ public sealed class OrderProcessor(
         {
             await db.SaveChangesAsync(CancellationToken.None);
         }
-        catch (Exception ex) when (order.Status == OrderStatus.Confirmed)
+        catch (Exception ex) when (order.Status == OrderStatus.Confirmed && ex is not DbUpdateConcurrencyException)
         {
             // Đã giữ hàng nhưng không lưu được trạng thái đơn (Order DB lỗi): hoàn trả hàng để tồn kho không bị giữ "treo".
+            // Không hoàn trả khi gặp DbUpdateConcurrencyException: luồng khác (request hoặc worker) đã lưu đơn trước,
+            // và vì ReserveStock idempotent nên luồng đó rất có thể đã lưu Confirmed với cùng lần giữ hàng này.
             logger.LogError(ex, "Không lưu được đơn {OrderId} sau khi đã giữ hàng, hoàn trả hàng", order.Id);
             await TryReleaseAsync(order.Id);
             throw;
@@ -110,10 +119,24 @@ public sealed class OrderProcessor(
                 SetFinalStatus(order, OrderStatus.Rejected, DescribeShortages(reply));
             }
         }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.Unavailable or StatusCode.DeadlineExceeded or StatusCode.Aborted)
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument)
         {
-            // Lỗi tạm thời (Inventory dừng, quá tải, mạng chập chờn). Với DeadlineExceeded, Inventory có thể
-            // đã giữ hàng nhưng phản hồi không về kịp: lần thử lại sẽ nhận kết quả cũ nhờ ReserveStock idempotent.
+            // Inventory từ chối dữ liệu đơn: lỗi nghiệp vụ, gọi lại cũng không khác.
+            SetFinalStatus(order, OrderStatus.Rejected, ex.Status.Detail);
+        }
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.FailedPrecondition)
+        {
+            // Hàng giữ cho đơn đã được hoàn trả trước đó (bù trừ sau khi lưu đơn lỗi): không phải thiếu hàng,
+            // nên đơn dừng ở Failed (không thử lại) thay vì Rejected.
+            SetFinalStatus(order, OrderStatus.Failed,
+                $"Không xử lý được đơn: {ex.Status.Detail} Vui lòng đặt lại đơn.");
+        }
+        catch (RpcException ex)
+        {
+            // Các mã còn lại coi là lỗi tạm thời: Unavailable/DeadlineExceeded/Aborted (Inventory dừng, quá tải,
+            // mạng chập chờn) và Unknown/Internal/ResourceExhausted... (Inventory gặp sự cố, ví dụ mất kết nối Inventory DB).
+            // Với DeadlineExceeded, Inventory có thể đã giữ hàng nhưng phản hồi không về kịp: lần thử lại sẽ nhận
+            // kết quả cũ nhờ ReserveStock idempotent. Số lần thử có giới hạn nên lỗi không tự hết cũng sẽ dừng.
             logger.LogWarning("Không giữ được hàng cho đơn {OrderId} (lần {Attempt}/{MaxAttempts}): {StatusCode} {Detail}",
                 order.Id, order.ProcessingAttempts, Options.MaxAttempts, ex.StatusCode, ex.Status.Detail);
 
@@ -130,10 +153,6 @@ public sealed class OrderProcessor(
             {
                 await GiveUpAsync(order);
             }
-        }
-        catch (RpcException ex) when (ex.StatusCode is StatusCode.InvalidArgument or StatusCode.FailedPrecondition)
-        {
-            SetFinalStatus(order, OrderStatus.Rejected, ex.Status.Detail);
         }
     }
 
@@ -184,7 +203,7 @@ public sealed class OrderProcessor(
     private void SetFinalStatus(Order order, OrderStatus status, string? reason)
     {
         order.Status = status;
-        order.StatusReason = reason;
+        order.StatusReason = LimitReason(reason);
         order.NextRetryAt = null;
         order.UpdatedAt = time.GetUtcNow();
     }
@@ -196,7 +215,17 @@ public sealed class OrderProcessor(
             return string.IsNullOrWhiteSpace(reply.Message) ? "Không đủ hàng." : reply.Message;
         }
 
-        var details = reply.Shortages.Select(s => $"{s.ProductId} (đặt {s.Requested}, còn {s.Available})");
-        return "Không đủ hàng: " + string.Join(", ", details);
+        var details = reply.Shortages
+            .Take(MaxShortagesInReason)
+            .Select(s => $"{s.ProductId} (đặt {s.Requested}, còn {s.Available})");
+        var more = reply.Shortages.Count - MaxShortagesInReason;
+        return "Không đủ hàng: " + string.Join(", ", details) + (more > 0 ? $" và {more} sản phẩm khác" : "");
     }
+
+    /// <summary>
+    /// Cắt lý do trạng thái cho vừa cột StatusReason; chuỗi dài hơn làm PostgreSQL báo lỗi khi lưu đơn
+    /// (đơn kẹt ở Pending). Lý do từ Inventory (Message, Status.Detail) không bị giới hạn độ dài.
+    /// </summary>
+    public static string? LimitReason(string? reason)
+        => reason is null || reason.Length <= MaxReasonLength ? reason : reason[..(MaxReasonLength - 3)] + "...";
 }
