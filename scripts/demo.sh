@@ -115,30 +115,30 @@ client health 0 health
 client products-start 0 products
 
 scenario "Tình huống 1 - Đặt hàng thành công"
-read -r p001_before _ < <(stock P001)
-read -r p002_before _ < <(stock P002)
+read -r p001_before _ < <(stock P001) || fail "không đọc được tồn kho của P001"
+read -r p002_before _ < <(stock P002) || fail "không đọc được tồn kho của P002"
 client create-ok 0 order create --customer "Nguyễn Văn A" --item P001:2 --item P002:1
 ok_id=$(order_id_of create-ok)
 [ -n "$ok_id" ] || fail "[create-ok] không thấy mã đơn"
 client get-ok 0 order get "$ok_id"
 grep -qF "(Confirmed)" "$WORK/get-ok.out" || fail "[get-ok] đơn phải Confirmed"
-read -r p001_after _ < <(stock P001)
-read -r p002_after _ < <(stock P002)
+read -r p001_after _ < <(stock P001) || fail "không đọc được tồn kho của P001"
+read -r p002_after _ < <(stock P002) || fail "không đọc được tồn kho của P002"
 [ "$p001_after" -eq $((p001_before - 2)) ] || fail "P001 phải giảm 2 ($p001_before -> $p001_after)"
 [ "$p002_after" -eq $((p002_before - 1)) ] || fail "P002 phải giảm 1 ($p002_before -> $p002_after)"
 ok "Đơn $ok_id Confirmed; P001 còn $p001_before -> $p001_after, P002 còn $p002_before -> $p002_after."
 
 scenario "Tình huống 2 - Thiếu hàng: một dòng hết hàng thì cả đơn bị từ chối"
-read -r p003_before p003_reserved_before < <(stock P003)
+read -r p003_before p003_reserved_before < <(stock P003) || fail "không đọc được tồn kho của P003"
 client create-rejected 6 order create --customer "Trần Thị B" --item P003:1 --item P004:1
 grep -qF "(Rejected)" "$WORK/create-rejected.out" || fail "[create-rejected] đơn phải Rejected"
-read -r p003_after p003_reserved_after < <(stock P003)
+read -r p003_after p003_reserved_after < <(stock P003) || fail "không đọc được tồn kho của P003"
 [ "$p003_after $p003_reserved_after" = "$p003_before $p003_reserved_before" ] \
   || fail "P003 không được thay đổi khi đơn bị từ chối"
 ok "Đơn bị từ chối vì P004 hết hàng; P003 vẫn còn $p003_after (không giữ dòng nào của đơn)."
 
 scenario "Tình huống 3 - $ORDERS Client đặt $PRODUCT cùng lúc (mỗi đơn 1 cái)"
-read -r conc_before conc_reserved_before < <(stock "$PRODUCT")
+read -r conc_before conc_reserved_before < <(stock "$PRODUCT") || fail "không đọc được tồn kho của $PRODUCT"
 echo "$PRODUCT trước khi đặt: còn $conc_before, đang giữ $conc_reserved_before"
 [ "$conc_before" -gt 0 ] || echo "Lưu ý: $PRODUCT đã hết hàng, mọi đơn sẽ bị từ chối; chạy lại với --reset để có số liệu như docs/DEMO.md."
 echo
@@ -164,7 +164,7 @@ for i in $(seq 1 "$ORDERS"); do
 done
 echo "Kết quả: $confirmed đơn Confirmed (mã thoát 0), $rejected đơn Rejected (mã thoát 6), $others kết quả khác"
 client products-concurrent 0 products
-read -r conc_after conc_reserved_after < <(stock "$PRODUCT")
+read -r conc_after conc_reserved_after < <(stock "$PRODUCT") || fail "không đọc được tồn kho của $PRODUCT"
 expected=$(( ORDERS < conc_before ? ORDERS : conc_before ))
 [ "$others" -eq 0 ] || fail "có $others đơn không ra Confirmed/Rejected"
 [ "$confirmed" -eq "$expected" ] || fail "mong đợi $expected đơn Confirmed, nhận $confirmed"
@@ -173,7 +173,7 @@ expected=$(( ORDERS < conc_before ? ORDERS : conc_before ))
 ok "$confirmed/$ORDERS đơn được giữ hàng, $PRODUCT còn $conc_after (không âm, không bán vượt tồn kho)."
 
 scenario "Tình huống 4 - Dừng Inventory Service, đơn tự được thử lại khi Inventory hoạt động trở lại"
-read -r p005_before _ < <(stock P005)
+read -r p005_before _ < <(stock P005) || fail "không đọc được tồn kho của P005"
 show_cmd docker compose stop inventory-service
 docker compose stop inventory-service
 client products-down 7 products
@@ -197,7 +197,7 @@ done
 [ -n "$recovered" ] || fail "đơn $failed_id chưa Confirmed sau ${WAIT_SECONDS}s"
 echo "Đơn chuyển Confirmed sau khoảng $((SECONDS - start)) giây."
 client get-recovered 0 order get "$failed_id"
-read -r p005_after _ < <(stock P005)
+read -r p005_after _ < <(stock P005) || fail "không đọc được tồn kho của P005"
 [ "$p005_after" -eq $((p005_before - 1)) ] || fail "P005 phải giảm đúng 1 ($p005_before -> $p005_after)"
 ok "Đơn $failed_id Failed -> Confirmed; P005 còn $p005_before -> $p005_after (chỉ trừ một lần)."
 

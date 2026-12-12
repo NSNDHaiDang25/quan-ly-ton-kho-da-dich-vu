@@ -3,6 +3,8 @@
 #   1. Dừng inventory-service, tạo đơn -> 503, đơn ở trạng thái Failed và có lịch thử lại (nextRetryAt).
 #      Lời gọi phải kết thúc trong thời gian giới hạn (deadline), không treo.
 #   2. Bật lại inventory-service -> worker tự thử lại, đơn chuyển Confirmed, tồn kho trừ đúng 1 lần.
+#   3. Dừng inventory-db (inventory-service vẫn chạy, gRPC trả Unknown/DeadlineExceeded): GET /products -> 503,
+#      POST /orders -> 503 và đơn Failed (không phải 500, đơn không kẹt ở Pending); bật lại DB -> đơn Confirmed.
 # Cách dùng (tại thư mục gốc repo, hệ thống đang chạy bằng docker compose):
 #   ./scripts/fault-test.sh [ORDER_API_URL]
 # Gợi ý: đặt ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 khi docker compose up để chạy nhanh hơn.
@@ -56,5 +58,42 @@ jq . /tmp/fault-order.json
 
 after=$(available)
 [ "$after" -eq $((before - 1)) ] || fail "tồn kho $PRODUCT phải giảm đúng 1 (trước $before, sau $after)"
+
+echo "== Dừng inventory-db (inventory-service vẫn chạy)"
+trap 'docker compose start inventory-db inventory-service > /dev/null 2>&1 || true' EXIT
+docker compose stop inventory-db
+
+echo "== GET /products khi Inventory DB dừng -> 503"
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$API/products")
+[ "$code" = 503 ] || fail "mong đợi 503, nhận $code"
+
+echo "== POST /orders khi Inventory DB dừng -> 503, đơn Failed"
+code=$(curl -sS -o /tmp/fault-order.json -w '%{http_code}' -H 'Content-Type: application/json' \
+  -d "{\"customerName\":\"Fault test DB\",\"items\":[{\"productId\":\"$PRODUCT\",\"quantity\":1}]}" "$API/orders")
+jq . /tmp/fault-order.json || true
+[ "$code" = 503 ] || fail "mong đợi 503, nhận $code"
+[ "$(jq -r .status /tmp/fault-order.json)" = Failed ] || fail "đơn phải ở trạng thái Failed"
+[ "$(jq -r .nextRetryAt /tmp/fault-order.json)" != null ] || fail "đơn Failed phải có lịch thử lại"
+db_order_id=$(jq -r .id /tmp/fault-order.json)
+
+echo "== Bật lại inventory-db, chờ worker tự thử lại (tối đa ${WAIT_SECONDS}s)"
+docker compose start inventory-db
+# Chờ GET /products trả 200: Inventory DB đã nhận kết nối, các kết nối cũ (đã đứt khi DB dừng) trong pool
+# của Inventory bị loại bỏ dần qua từng lời gọi.
+ready=""
+for i in $(seq 1 $((WAIT_SECONDS * 5))); do
+  if [ "$(curl -sS -o /dev/null -w '%{http_code}' "$API/products")" = 200 ]; then ready=1; break; fi
+  sleep 0.2
+done
+[ -n "$ready" ] || fail "GET /products chưa trả 200 sau khi bật lại inventory-db"
+status=""
+for i in $(seq 1 "$WAIT_SECONDS"); do
+  status=$(curl -fsS "$API/orders/$db_order_id" | tee /tmp/fault-order.json | jq -r .status)
+  [ "$status" = Confirmed ] && break
+  sleep 1
+done
+jq . /tmp/fault-order.json
+[ "$status" = Confirmed ] || fail "đơn chưa chuyển Confirmed sau ${WAIT_SECONDS}s (trạng thái: $status)"
+[ "$(available)" -eq $((before - 2)) ] || fail "tồn kho $PRODUCT phải giảm tổng cộng 2 (trước $before)"
 
 echo "Fault test: OK"

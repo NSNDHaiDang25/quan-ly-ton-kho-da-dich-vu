@@ -15,8 +15,8 @@ stock() {
   curl -fsS "$API/products" | jq -r --arg id "$PRODUCT" '.[] | select(.id == $id) | "\(.availableQuantity) \(.reservedQuantity)"'
 }
 
-read -r avail_before reserved_before < <(stock)
-[ -n "$avail_before" ] || fail "không tìm thấy sản phẩm $PRODUCT"
+# stock không in gì (sai mã sản phẩm, Order API lỗi) thì read trả mã khác 0: báo lỗi rõ thay vì thoát im lặng.
+read -r avail_before reserved_before < <(stock) || fail "không tìm thấy sản phẩm $PRODUCT"
 echo "== $PRODUCT trước khi chạy: còn $avail_before, đang giữ $reserved_before"
 echo "== Gửi $ORDERS đơn đồng thời, mỗi đơn 1 x $PRODUCT"
 
@@ -29,7 +29,7 @@ confirmed=$(grep -c '^201$' /tmp/concurrency-codes.txt || true)
 rejected=$(grep -c '^409$' /tmp/concurrency-codes.txt || true)
 others=$(grep -vcE '^(201|409)$' /tmp/concurrency-codes.txt || true)
 
-read -r avail_after reserved_after < <(stock)
+read -r avail_after reserved_after < <(stock) || fail "không đọc được tồn kho $PRODUCT"
 echo "Kết quả: $confirmed Confirmed (201), $rejected Rejected (409), $others mã khác"
 echo "== $PRODUCT sau khi chạy: còn $avail_after, đang giữ $reserved_after"
 

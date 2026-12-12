@@ -52,6 +52,20 @@ echo "== POST /orders dữ liệu sai -> 400"
 code=$(post_order '{"customerName":"","items":[{"productId":"P001","quantity":0}]}')
 [ "$code" = 400 ] || fail "mong đợi 400, nhận $code"
 
+echo "== POST /orders có dòng hàng null -> 400 (không phải 500)"
+code=$(post_order '{"customerName":"Smoke test","items":[null]}')
+[ "$code" = 400 ] || fail "mong đợi 400, nhận $code"
+jq -e '.errors["items[0]"]' /tmp/smoke-body.json > /dev/null || fail "phải báo lỗi cho items[0]"
+
+echo "== POST /orders 50 mã sản phẩm không tồn tại (mã dài 32 ký tự) -> 409, lý do được rút gọn"
+items=$(seq -f '%02g' 1 50 | jq -R '{productId: ("KHONG-TON-TAI-" + . + "-XXXXXXXXXXXXXXX"), quantity: 1}' | jq -sc .)
+code=$(post_order "{\"customerName\":\"Smoke test\",\"items\":$items}")
+[ "$code" = 409 ] || { jq . /tmp/smoke-body.json || true; fail "mong đợi 409, nhận $code"; }
+[ "$(jq -r .status /tmp/smoke-body.json)" = Rejected ] || fail "đơn không ở trạng thái Rejected"
+jq -r .reason /tmp/smoke-body.json
+[ "$(jq -r '.reason | length' /tmp/smoke-body.json)" -le 1000 ] || fail "lý do dài quá 1000 ký tự"
+jq -r .reason /tmp/smoke-body.json | grep -qF "và 40 sản phẩm khác" || fail "lý do phải rút gọn danh sách sản phẩm thiếu"
+
 echo "== GET /orders/<không tồn tại> -> 404"
 code=$(curl -sS -o /dev/null -w '%{http_code}' "$API/orders/00000000-0000-0000-0000-000000000000")
 [ "$code" = 404 ] || fail "mong đợi 404, nhận $code"

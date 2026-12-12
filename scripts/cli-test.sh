@@ -141,13 +141,15 @@ done
 cli recovered 0 order get "$failed_id"
 out recovered "Đã xác nhận, hàng đã được giữ (Confirmed)"
 
-echo "== Sai địa chỉ Order API -> 3, ORDER_API_URL không hợp lệ -> 2"
+echo "== Sai địa chỉ Order API -> 3, ORDER_API_URL không hợp lệ/thiếu http:// -> 2"
 ORDER_API_URL=http://127.0.0.1:9 cli no-api 3 products
 err no-api "Lỗi kết nối"
 ORDER_API_URL=http://127.0.0.1:9 cli no-api-json 3 order get "$ok_id" --json
 err no-api-json "Lỗi kết nối"
 ORDER_API_URL="không phải url" cli bad-url 2 health
 err bad-url "ORDER_API_URL không hợp lệ"
+ORDER_API_URL="localhost:5020" cli no-scheme 2 products
+err no-scheme "ORDER_API_URL không hợp lệ"
 
 echo "== Không kèm tham số -> menu tương tác"
 code=0
