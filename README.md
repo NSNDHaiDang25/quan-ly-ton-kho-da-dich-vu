@@ -154,6 +154,15 @@ Tuỳ chọn `--json` in nguyên JSON Order API trả về thay cho bảng. Dữ
 | `6` | `409` đơn bị từ chối vì thiếu hàng (đơn `Rejected` vẫn được lưu) |
 | `7` | `503` dịch vụ tạm thời không khả dụng (khi tạo đơn: đơn `Failed`, hệ thống tự thử lại) |
 
+### Kịch bản demo
+
+[docs/DEMO.md](docs/DEMO.md) mô tả các tình huống trình bày (đặt hàng thành công, thiếu hàng, 20 đơn đồng thời cho sản phẩm còn 8 cái, dừng Inventory rồi tự thử lại) với lệnh Client và kết quả mong đợi. `scripts/demo.sh` chạy lần lượt các tình huống đó bằng Client chế độ dòng lệnh, in từng lệnh kèm kết quả và tự kiểm tra (cần .NET SDK 10, `curl`, `jq`):
+
+```bash
+ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 ./scripts/demo.sh --reset   # xoá dữ liệu, chạy trên dữ liệu mẫu
+./scripts/demo.sh --pause                                                                 # dừng chờ Enter trước mỗi tình huống
+```
+
 ### Chạy trực tiếp bằng .NET SDK (để debug)
 
 ```bash
@@ -282,12 +291,14 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
-├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test
-├── docs/KE-HOACH-THEO-TUAN.md      # Tiến độ theo tuần
+├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, demo
+├── docs/
+│   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
+│   └── DEMO.md                     # Kịch bản demo
 ├── docker-compose.yml
 └── InventorySystem.slnx
 ```
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác (`products`, `order create`, `order get`) với mã thoát theo kết quả; kiểm thử Client (menu và dòng lệnh) trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác (`products`, `order create`, `order get`) với mã thoát theo kết quả; kiểm thử Client (menu và dòng lệnh) trong CI; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`) chạy trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
