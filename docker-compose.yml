@@ -69,6 +69,8 @@ services:
       OrderProcessing__RetryDelaySeconds: ${ORDER_RETRY_DELAY_SECONDS:-10}
       OrderProcessing__MaxRetryDelaySeconds: ${ORDER_MAX_RETRY_DELAY_SECONDS:-60}
       OrderProcessing__RecoveryIntervalSeconds: ${ORDER_RECOVERY_INTERVAL_SECONDS:-10}
+      OrderProcessing__StalePendingSeconds: ${ORDER_STALE_PENDING_SECONDS:-60}
+      OrderProcessing__RecoveryBatchSize: ${ORDER_RECOVERY_BATCH_SIZE:-20}
       ConnectionStrings__OrderDb: Host=order-db;Port=5432;Database=${ORDER_DB_NAME:-order_db};Username=${ORDER_DB_USER:-order};Password=${ORDER_DB_PASSWORD:-order_pw}
     ports:
       - "${ORDER_API_PORT:-5020}:8080"
