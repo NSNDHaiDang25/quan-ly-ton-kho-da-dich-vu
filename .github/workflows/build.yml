@@ -17,6 +17,8 @@ jobs:
         run: dotnet restore InventorySystem.slnx
       - name: Build
         run: dotnet build InventorySystem.slnx -c Release --no-restore
+      - name: Kiểm thử tự động (xUnit)
+        run: dotnet test InventorySystem.slnx -c Release --no-build --logger "console;verbosity=normal"
       - name: Restore dotnet tools
         run: dotnet tool restore
       - name: Kiểm tra migration khớp với model (Inventory DB)
