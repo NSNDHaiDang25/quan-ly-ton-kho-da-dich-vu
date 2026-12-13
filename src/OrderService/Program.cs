@@ -81,3 +81,8 @@ app.Logger.LogInformation("Order Service khởi động, Inventory gRPC = {Inven
     inventoryUrl, inventoryOptions.InventoryTimeoutSeconds, inventoryOptions.InventoryMaxAttempts);
 
 app.Run();
+
+/// <summary>Khai báo public để project kiểm thử dùng được WebApplicationFactory&lt;Program&gt;.</summary>
+public partial class Program
+{
+}
