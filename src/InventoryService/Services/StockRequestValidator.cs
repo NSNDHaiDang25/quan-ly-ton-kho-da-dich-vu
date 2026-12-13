@@ -30,7 +30,16 @@ public static class StockRequestValidator
             }
 
             var productId = line.ProductId.Trim();
-            merged[productId] = checked(merged.GetValueOrDefault(productId) + line.Quantity);
+
+            // Cộng bằng long rồi kiểm tra: tổng vượt int (nhiều dòng trùng sản phẩm với số lượng lớn) là lỗi dữ liệu
+            // của client, trả InvalidArgument thay vì để OverflowException lọt ra thành mã Unknown.
+            var total = (long)merged.GetValueOrDefault(productId) + line.Quantity;
+            if (total > int.MaxValue)
+            {
+                throw Invalid($"Tổng số lượng của sản phẩm {productId} vượt quá giới hạn cho phép.");
+            }
+
+            merged[productId] = (int)total;
         }
 
         if (merged.Count == 0)
