@@ -171,6 +171,22 @@ dotnet run --project src/OrderService       # http://localhost:5020
 dotnet run --project src/Client
 ```
 
+### Kiểm thử tự động (xUnit)
+
+Không cần Docker hay PostgreSQL; CI chạy ở job `dotnet` ngay sau bước build:
+
+```bash
+dotnet test InventorySystem.slnx
+```
+
+| Project | Nội dung kiểm thử |
+|---|---|
+| `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự |
+| `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → hoàn trả, xung đột cập nhật → không hoàn trả |
+| `tests/OrderService.Tests` – `OrderEndpointsTests` | Order API qua HTTP (`WebApplicationFactory`, thay Order DB bằng InMemory và gRPC client bằng bản giả): dữ liệu `POST /orders` sai → `400` kèm tên trường (gồm `items[i]` khi dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (cả `Unknown`/`Internal` đều `503`, không `500`); `GET /orders/{id}` → `404`; `GET /products` → `503` khi Inventory lỗi |
+
+Inventory giả (`tests/OrderService.Tests/Fakes/FakeInventoryGrpcClient.cs`) ghi đè các phương thức ảo của gRPC client sinh từ `inventory.proto`, nên lớp bọc `InventoryClient` thật vẫn được dùng. Những gì InMemory không mô phỏng (độ dài cột, ràng buộc `CHECK`, `xmin`, giữ hàng đồng thời trong Inventory DB) do các script kiểm thử bằng Docker Compose bên dưới đảm nhận.
+
 Kiểm thử nhanh toàn bộ luồng (cần `curl`, `jq`; chạy trên dữ liệu mới sau `docker compose down -v`):
 
 ```bash
@@ -291,6 +307,9 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── InventoryService/           # gRPC server + Dockerfile
 │   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
 │   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
+├── tests/
+│   ├── InventoryService.Tests/     # xUnit: StockRequestValidator
+│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Fakes/
 ├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, demo
 ├── docs/
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
@@ -301,4 +320,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 6** - hoàn thiện Client: xem tồn kho dạng bảng, hiển thị đơn hàng dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác (`products`, `order create`, `order get`) với mã thoát theo kết quả; kiểm thử Client (menu và dòng lệnh) trong CI; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`) chạy trong CI. Tuần 5 (khả năng chịu lỗi) đã xong.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
