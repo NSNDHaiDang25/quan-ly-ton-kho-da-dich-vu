@@ -1,3 +1,4 @@
+using InventorySystem.InventoryService.Correlation;
 using InventorySystem.InventoryService.Data;
 using InventorySystem.InventoryService.Services;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +24,9 @@ if (app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
         seedSampleData: app.Configuration.GetValue("Database:SeedSampleData", true),
         app.Lifetime.ApplicationStopping);
 }
+
+// Đọc Correlation ID từ gRPC metadata x-correlation-id (Order Service gửi kèm) và gắn vào log của lời gọi.
+app.UseMiddleware<CorrelationIdMiddleware>();
 
 app.MapGrpcService<InventoryGrpcService>();
 
