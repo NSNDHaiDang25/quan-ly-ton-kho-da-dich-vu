@@ -24,8 +24,11 @@ var connectionString = builder.Configuration.GetConnectionString("OrderDb")
 
 builder.Services.AddDbContext<OrderDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.Configure<InventoryClientOptions>(builder.Configuration.GetSection(InventoryClientOptions.SectionName));
+builder.Services.AddSingleton<CorrelationIdClientInterceptor>();
 builder.Services
     .AddGrpcClient<InventoryGrpc.InventoryGrpcClient>(o => o.Address = new Uri(inventoryUrl))
+    // Gửi Correlation ID của request (hoặc của lần xử lý lại trong worker) sang Inventory qua gRPC metadata.
+    .AddInterceptor<CorrelationIdClientInterceptor>()
     .ConfigureChannel(channel =>
     {
         // Retry tự động ở tầng gRPC khi Inventory tạm thời không kết nối được (Unavailable)
