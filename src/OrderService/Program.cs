@@ -1,6 +1,7 @@
 using Grpc.Core;
 using Grpc.Net.Client.Configuration;
 using InventorySystem.Contracts.Inventory;
+using InventorySystem.OrderService.Correlation;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Endpoints;
 using InventorySystem.OrderService.Services;
@@ -62,6 +63,13 @@ if (app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
 {
     await OrderDbInitializer.InitializeAsync(app.Services, app.Lifetime.ApplicationStopping);
 }
+
+// Correlation ID (X-Correlation-ID) cho mọi request: đặt trước các endpoint để log và lời gọi gRPC đều mang mã.
+app.UseMiddleware<CorrelationIdMiddleware>();
+// Lỗi không lường trước trả 500 dạng ProblemDetails ngay trong phạm vi middleware Correlation ID: log lỗi có
+// CorrelationId và response 500 vẫn có header X-Correlation-ID (nếu để lỗi lọt tới Kestrel, response 500
+// được gửi mà không chạy callback OnStarting nên mất header).
+app.UseExceptionHandler();
 
 app.MapGet("/health", async (OrderDbContext db, CancellationToken ct) =>
 {

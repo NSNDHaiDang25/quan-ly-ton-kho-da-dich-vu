@@ -1,3 +1,4 @@
+using InventorySystem.OrderService.Correlation;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -9,6 +10,7 @@ namespace InventorySystem.OrderService.Services;
 /// Worker chạy nền, định kỳ xử lý lại:
 /// - Đơn Failed đã đến hạn thử lại (NextRetryAt &lt;= hiện tại).
 /// - Đơn Pending bị bỏ dở quá lâu (ví dụ Order Service dừng đột ngột giữa lúc xử lý).
+/// Mỗi lần xử lý lại một đơn dùng Correlation ID riêng dạng "worker-...".
 /// </summary>
 public sealed class OrderRecoveryWorker(
     IServiceScopeFactory scopeFactory,
@@ -63,6 +65,12 @@ public sealed class OrderRecoveryWorker(
         foreach (var id in dueIds)
         {
             ct.ThrowIfCancellationRequested();
+
+            // Mỗi lần xử lý lại một đơn có Correlation ID riêng (không có request HTTP nào mang sẵn mã),
+            // được ghi vào log và gửi sang Inventory qua gRPC metadata như request thường.
+            var correlationId = CorrelationId.New("worker");
+            using var current = CorrelationId.Use(correlationId);
+            using var correlationScope = CorrelationId.BeginScope(logger, correlationId);
 
             // Mỗi đơn một scope (DbContext riêng) để lỗi của một đơn không ảnh hưởng đơn khác.
             await using var scope = scopeFactory.CreateAsyncScope();

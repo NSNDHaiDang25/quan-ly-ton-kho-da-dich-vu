@@ -193,9 +193,12 @@ public sealed class OrderProcessor(
         }
     }
 
-    /// <summary>Mở logging scope gắn OrderId cho các log ghi trong phạm vi using.</summary>
+    /// <summary>
+    /// Mở logging scope gắn OrderId cho các log ghi trong phạm vi using. Dùng message template (không dùng Dictionary)
+    /// để console log dạng simple in ra "OrderId:..." thay vì tên kiểu Dictionary.
+    /// </summary>
     public static IDisposable? BeginOrderScope(ILogger logger, Guid orderId)
-        => logger.BeginScope(new Dictionary<string, object> { ["OrderId"] = orderId });
+        => logger.BeginScope("OrderId:{OrderId}", orderId);
 
     private TimeSpan RetryDelay(int attempts)
         => TimeSpan.FromSeconds(Math.Min(Options.RetryDelaySeconds * attempts, Options.MaxRetryDelaySeconds));
