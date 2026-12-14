@@ -5,6 +5,7 @@
 #   2. Bật lại inventory-service -> worker tự thử lại, đơn chuyển Confirmed, tồn kho trừ đúng 1 lần.
 #   3. Dừng inventory-db (inventory-service vẫn chạy, gRPC trả Unknown/DeadlineExceeded): GET /products -> 503,
 #      POST /orders -> 503 và đơn Failed (không phải 500, đơn không kẹt ở Pending); bật lại DB -> đơn Confirmed.
+#   4. Log inventory-service có lời gọi của worker với Correlation ID riêng (CorrelationId:worker-...) cho đơn đó.
 # Cách dùng (tại thư mục gốc repo, hệ thống đang chạy bằng docker compose):
 #   ./scripts/fault-test.sh [ORDER_API_URL]
 # Gợi ý: đặt ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 khi docker compose up để chạy nhanh hơn.
@@ -95,5 +96,19 @@ done
 jq . /tmp/fault-order.json
 [ "$status" = Confirmed ] || fail "đơn chưa chuyển Confirmed sau ${WAIT_SECONDS}s (trạng thái: $status)"
 [ "$(available)" -eq $((before - 2)) ] || fail "tồn kho $PRODUCT phải giảm tổng cộng 2 (trước $before)"
+
+echo "== Log inventory-service: lần thử lại của worker mang Correlation ID riêng (worker-...) kèm OrderId:$db_order_id"
+# Ghi log ra file rồi tìm bằng awk (tránh grep -q trong pipe khi bật pipefail); chờ thêm chút cho log kịp ghi.
+found=""
+for i in $(seq 1 20); do
+  docker compose logs --no-color inventory-service > /tmp/fault-inventory.log 2>/dev/null || true
+  if awk -v a="CorrelationId:worker-" -v b="OrderId:$db_order_id" \
+      'index($0, a) && index($0, b) { found = 1 } END { exit !found }' /tmp/fault-inventory.log; then
+    found=1; break
+  fi
+  sleep 0.5
+done
+[ -n "$found" ] || fail "log inventory-service không có lời gọi của worker (CorrelationId:worker-...) cho đơn $db_order_id"
+grep -F "OrderId:$db_order_id" /tmp/fault-inventory.log | grep -F "CorrelationId:worker-" | tail -n 3
 
 echo "Fault test: OK"

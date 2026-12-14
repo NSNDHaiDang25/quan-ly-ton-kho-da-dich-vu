@@ -48,11 +48,13 @@ jobs:
         run: docker compose up -d --build
       - name: Smoke test - xem sản phẩm, tạo đơn, tra cứu đơn
         run: ./scripts/smoke-test.sh http://localhost:5020
+      - name: Correlation test - header X-Correlation-ID, truyền sang Inventory qua gRPC metadata, có trong log hai service
+        run: ./scripts/correlation-test.sh http://localhost:5020
       - name: gRPC test - ReserveStock idempotent, ReleaseStock
         run: ./scripts/grpc-test.sh localhost:5011
       - name: Concurrency test - 30 đơn đồng thời cho sản phẩm còn 8 cái
         run: ./scripts/concurrency-test.sh http://localhost:5020 P006 30
-      - name: Fault test - dừng Inventory (service rồi DB), đơn Failed rồi tự thử lại thành Confirmed
+      - name: Fault test - dừng Inventory (service rồi DB), đơn Failed rồi tự thử lại thành Confirmed (worker có Correlation ID riêng)
         run: ./scripts/fault-test.sh http://localhost:5020
       - name: Retry exhausted test - hết lượt thử, đơn dừng ở Failed và hàng được hoàn trả
         run: ./scripts/retry-exhausted-test.sh http://localhost:5020 localhost:5011
