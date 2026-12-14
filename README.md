@@ -52,6 +52,12 @@ Mã trả về của `POST /orders` theo trạng thái đơn (đơn luôn đư�
 
 gRPC (`inventory.v1.InventoryGrpc`): `GetProducts`, `CheckStock`, `ReserveStock`, `ReleaseStock`.
 
+Mọi response của Order API có header `X-Correlation-ID` (xem [Correlation ID](#correlation-id)). Gửi kèm header này để tự đặt mã theo dõi:
+
+```bash
+curl -i http://localhost:5020/orders/<order-id> -H "X-Correlation-ID: demo-001"
+```
+
 ## Chạy hệ thống
 
 Yêu cầu: Docker Desktop (hoặc Docker Engine + Compose v2). Để chạy không dùng Docker cần thêm .NET SDK 10.
@@ -181,9 +187,10 @@ dotnet test InventorySystem.slnx
 
 | Project | Nội dung kiểm thử |
 |---|---|
-| `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự |
+| `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự; `CorrelationIdMiddleware`: quy tắc nhận mã từ metadata `x-correlation-id` |
 | `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → hoàn trả, xung đột cập nhật → không hoàn trả |
 | `tests/OrderService.Tests` – `OrderEndpointsTests` | Order API qua HTTP (`WebApplicationFactory`, thay Order DB bằng InMemory và gRPC client bằng bản giả): dữ liệu `POST /orders` sai → `400` kèm tên trường (gồm `items[i]` khi dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (cả `Unknown`/`Internal` đều `503`, không `500`); `GET /orders/{id}` → `404`; `GET /products` → `503` khi Inventory lỗi |
+| `tests/OrderService.Tests` – `CorrelationIdTests` | Header `X-Correlation-ID`: trả lại đúng mã client gửi, sinh mã mới khi thiếu hoặc không hợp lệ (ký tự lạ, dài quá 64), có cả ở response `400`/`404`; mã có hiệu lực lúc gọi Inventory; interceptor gRPC thêm metadata `x-correlation-id`, giữ metadata sẵn có, không ghi đè mã đã đặt |
 
 Inventory giả (`tests/OrderService.Tests/Fakes/FakeInventoryGrpcClient.cs`) ghi đè các phương thức ảo của gRPC client sinh từ `inventory.proto`, nên lớp bọc `InventoryClient` thật vẫn được dùng. Những gì InMemory không mô phỏng (độ dài cột, ràng buộc `CHECK`, `xmin`, giữ hàng đồng thời trong Inventory DB) do các script kiểm thử bằng Docker Compose bên dưới đảm nhận.
 
@@ -200,7 +207,13 @@ Kiểm thử đặt hàng đồng thời (30 đơn cùng lúc cho sản phẩm `
 ./scripts/grpc-test.sh localhost:5011
 ```
 
-Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`; sau đó lặp lại với `inventory-db` bị dừng (Inventory vẫn chạy, `GET /products` và `POST /orders` trả `503` thay vì `500`):
+Kiểm thử Correlation ID: tạo đơn với `X-Correlation-ID` tự đặt, kiểm tra response trả lại đúng mã và log của cả `order-service` lẫn `inventory-service` có dòng chứa `CorrelationId:<mã>` cùng `OrderId:<mã đơn>`; request không có hoặc có mã không hợp lệ nhận mã mới:
+
+```bash
+./scripts/correlation-test.sh http://localhost:5020
+```
+
+Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`; sau đó lặp lại với `inventory-db` bị dừng (Inventory vẫn chạy, `GET /products` và `POST /orders` trả `503` thay vì `500`) và kiểm tra log Inventory có lời gọi của worker mang Correlation ID riêng (`worker-...`):
 
 ```bash
 ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 docker compose up -d --build
@@ -253,10 +266,32 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 | Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại; mỗi lần quét tối đa `RecoveryBatchSize` đơn | `OrderProcessing__StalePendingSeconds` (60), `OrderProcessing__RecoveryBatchSize` (20) |
 | Ghi đè đồng thời | Cột `xmin` của `Orders` là concurrency token, request và worker không ghi đè trạng thái của nhau. Bên lưu sau gặp xung đột thì bỏ qua, không gọi `ReleaseStock` (bên lưu trước đã ghi `Confirmed` với cùng lần giữ hàng) | - |
 
-Log theo luồng xử lý: console log một dòng, có thời gian và scope `OrderId` ở cả Order Service và Inventory Service, nên lọc được toàn bộ log của một đơn:
+Log theo luồng xử lý: console log một dòng, có thời gian và scope `CorrelationId`, `OrderId` ở cả Order Service và Inventory Service, nên lọc được toàn bộ log của một đơn:
 
 ```bash
 docker compose logs order-service inventory-service | grep <order-id>
+```
+
+### Correlation ID
+
+Mỗi request tới Order API mang một mã theo dõi, được truyền xuyên suốt sang Inventory Service:
+
+| Bước | Cách làm |
+|---|---|
+| Nhận/sinh mã | `CorrelationIdMiddleware` (Order API) đọc header `X-Correlation-ID`; thiếu hoặc không hợp lệ (chỉ nhận chữ, số, `-` `_` `.` `:`, tối đa 64 ký tự) thì sinh mã mới 32 ký tự hex |
+| Trả về client | Header `X-Correlation-ID` có trong mọi response, kể cả `400/404/409/503` và `500` (lỗi không lường trước do `UseExceptionHandler` đặt sau middleware xử lý, log lỗi cũng có `CorrelationId`) |
+| Truyền sang Inventory | `CorrelationIdClientInterceptor` (interceptor của gRPC client) thêm metadata `x-correlation-id` vào mọi lời gọi; các lần retry của kênh gRPC gửi lại cùng mã |
+| Inventory nhận mã | `CorrelationIdMiddleware` (Inventory) đọc metadata `x-correlation-id`, trả lại trong metadata phản hồi; lời gọi trực tiếp (ví dụ grpcurl) không có mã thì sinh mã mới |
+| Logging | Cả hai service mở logging scope `CorrelationId`; phần scope của dòng log có `CorrelationId:<mã>` và (trong luồng xử lý đơn) `OrderId:<mã đơn>`, bên cạnh các scope sẵn có của ASP.NET Core như `RequestPath` |
+| Worker | `OrderRecoveryWorker` sinh mã riêng `worker-<32 ký tự hex>` cho mỗi lần xử lý lại một đơn |
+
+Lọc log của một request ở cả hai service:
+
+```bash
+curl -s -X POST http://localhost:5020/orders -H "Content-Type: application/json" -H "X-Correlation-ID: demo-001" \
+  -d '{"customerName":"Nguyễn Văn A","items":[{"productId":"P001","quantity":1}]}'
+docker compose logs order-service inventory-service | grep "CorrelationId:demo-001"
+docker compose logs order-service inventory-service | grep "CorrelationId:worker-"   # các lần worker xử lý lại
 ```
 
 ## Cơ sở dữ liệu Order (EF Core)
@@ -304,13 +339,13 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 .
 ├── protos/inventory.proto          # gRPC contract
 ├── src/
-│   ├── InventoryService/           # gRPC server + Dockerfile
-│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile
+│   ├── InventoryService/           # gRPC server + Dockerfile (Correlation/: đọc Correlation ID từ metadata)
+│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile (Correlation/: middleware, interceptor)
 │   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
 ├── tests/
-│   ├── InventoryService.Tests/     # xUnit: StockRequestValidator
-│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Fakes/
-├── scripts/                        # smoke-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, demo
+│   ├── InventoryService.Tests/     # xUnit: StockRequestValidator, CorrelationIdMiddleware
+│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, Fakes/
+├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, demo
 ├── docs/
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
 │   └── DEMO.md                     # Kịch bản demo
@@ -320,4 +355,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
