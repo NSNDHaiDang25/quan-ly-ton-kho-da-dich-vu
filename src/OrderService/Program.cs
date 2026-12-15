@@ -4,6 +4,7 @@ using InventorySystem.Contracts.Inventory;
 using InventorySystem.OrderService.Correlation;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Endpoints;
+using InventorySystem.OrderService.HealthChecks;
 using InventorySystem.OrderService.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -53,6 +54,7 @@ builder.Services
             },
         };
     });
+builder.Services.AddOrderHealthChecks(builder.Configuration, new Uri(inventoryUrl));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<InventoryClient>();
 builder.Services.Configure<OrderProcessingOptions>(builder.Configuration.GetSection(OrderProcessingOptions.SectionName));
@@ -74,18 +76,7 @@ app.UseMiddleware<CorrelationIdMiddleware>();
 // được gửi mà không chạy callback OnStarting nên mất header).
 app.UseExceptionHandler();
 
-app.MapGet("/health", async (OrderDbContext db, CancellationToken ct) =>
-{
-    var databaseOk = await db.Database.CanConnectAsync(ct);
-    var body = new
-    {
-        service = "order-service",
-        status = databaseOk ? "Healthy" : "Unhealthy",
-        database = databaseOk ? "Connected" : "Unreachable",
-        time = DateTimeOffset.UtcNow,
-    };
-    return databaseOk ? Results.Ok(body) : Results.Json(body, statusCode: StatusCodes.Status503ServiceUnavailable);
-});
+app.MapOrderHealthChecks();
 app.MapOrderEndpoints();
 
 app.Logger.LogInformation("Order Service khởi động, Inventory gRPC = {InventoryUrl}, timeout {Timeout}s, tối đa {MaxAttempts} lần gọi",
