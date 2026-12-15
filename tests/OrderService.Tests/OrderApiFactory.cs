@@ -1,3 +1,4 @@
+using Grpc.Health.V1;
 using InventorySystem.Contracts.Inventory;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Services;
@@ -17,7 +18,7 @@ namespace InventorySystem.OrderService.Tests;
 /// <summary>
 /// Chạy Order API trong bộ nhớ (TestServer) với cấu hình thật của Program.cs, chỉ thay:
 /// - Order DB PostgreSQL → EF Core InMemory (không áp dụng migration khi khởi động);
-/// - gRPC client tới Inventory → FakeInventoryGrpcClient;
+/// - gRPC client tới Inventory → FakeInventoryGrpcClient, gRPC health client → FakeHealthClient;
 /// - bỏ OrderRecoveryWorker để kết quả test không phụ thuộc chu kỳ quét nền.
 /// </summary>
 public sealed class OrderApiFactory : WebApplicationFactory<Program>
@@ -25,6 +26,11 @@ public sealed class OrderApiFactory : WebApplicationFactory<Program>
     private readonly string _dbName = TestDatabase.NewName("order-api");
 
     public FakeInventoryGrpcClient Inventory { get; } = new();
+
+    public FakeHealthClient InventoryHealth { get; } = new();
+
+    /// <summary>Đặt chuỗi kết nối để dùng Npgsql thật thay cho InMemory (ví dụ trỏ tới cổng không có PostgreSQL).</summary>
+    public string? OrderDbConnectionString { get; init; }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -42,10 +48,22 @@ public sealed class OrderApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<DbContextOptions<OrderDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<OrderDbContext>>();
-            services.AddDbContext<OrderDbContext>(options => options.UseTestDatabase(_dbName));
+            services.AddDbContext<OrderDbContext>(options =>
+            {
+                if (OrderDbConnectionString is null)
+                {
+                    options.UseTestDatabase(_dbName);
+                }
+                else
+                {
+                    options.UseNpgsql(OrderDbConnectionString);
+                }
+            });
 
             services.RemoveAll<InventoryGrpc.InventoryGrpcClient>();
             services.AddSingleton<InventoryGrpc.InventoryGrpcClient>(Inventory);
+            services.RemoveAll<Health.HealthClient>();
+            services.AddSingleton<Health.HealthClient>(InventoryHealth);
 
             var workers = services
                 .Where(d => d.ServiceType == typeof(IHostedService) && !d.IsKeyedService

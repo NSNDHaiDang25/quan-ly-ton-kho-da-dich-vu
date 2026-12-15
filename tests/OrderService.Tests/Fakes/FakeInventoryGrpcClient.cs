@@ -51,7 +51,7 @@ public sealed class FakeInventoryGrpcClient : InventoryGrpc.InventoryGrpcClient
     /// Đóng gói kết quả thành AsyncUnaryCall: RpcException do hàm xử lý ném ra được trả qua Task lỗi,
     /// giống lời gọi gRPC thật (lỗi xuất hiện khi await, không phải lúc gọi phương thức).
     /// </summary>
-    private static AsyncUnaryCall<T> Call<T>(Func<T> handler)
+    internal static AsyncUnaryCall<T> Call<T>(Func<T> handler)
     {
         Task<T> response;
         Status status;
