@@ -62,12 +62,15 @@ jobs:
         run: ./scripts/client-test.sh http://localhost:5020
       - name: CLI test - Client chế độ dòng lệnh (products, order create/get), mã thoát theo kết quả
         run: ./scripts/cli-test.sh http://localhost:5020
+      - name: Health test - /health/live, /health/ready, healthcheck của container khi dừng Inventory, Inventory DB, Order DB
+        run: ./scripts/health-test.sh http://localhost:5020 http://localhost:5010
       - name: Demo - xoá dữ liệu, chạy lần lượt các tình huống trong docs/DEMO.md bằng Client
         run: ./scripts/demo.sh --reset http://localhost:5020
       - name: Health check các service
         run: |
-          curl -fsS http://localhost:5020/health | jq .
-          curl -fsS http://localhost:5010/health | jq .
+          docker compose ps
+          curl -fsS http://localhost:5020/health/ready | jq .
+          curl -fsS http://localhost:5010/health/ready | jq .
       - name: Log các container khi lỗi
         if: failure()
         run: docker compose logs
