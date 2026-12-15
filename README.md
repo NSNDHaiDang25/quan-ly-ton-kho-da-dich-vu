@@ -31,7 +31,9 @@ REST (Order API):
 | `GET` | `/products` | Danh sách sản phẩm và tồn kho (lấy từ Inventory qua gRPC) |
 | `POST` | `/orders` | Tạo đơn hàng, giữ hàng bên Inventory qua gRPC `ReserveStock` |
 | `GET` | `/orders/{id}` | Tra cứu trạng thái đơn hàng |
-| `GET` | `/health` | Kiểm tra service và kết nối Order DB |
+| `GET` | `/health/live` | Tiến trình còn chạy (không kiểm tra phụ thuộc) |
+| `GET` | `/health/ready` | Sẵn sàng phục vụ: kiểm tra Order DB và Inventory Service |
+| `GET` | `/health` | Dạng rút gọn, chỉ kiểm tra kết nối Order DB (Client dùng) |
 
 Ví dụ tạo đơn:
 
@@ -50,7 +52,7 @@ Mã trả về của `POST /orders` theo trạng thái đơn (đơn luôn đư�
 | `503 Service Unavailable` | `Failed` | Không gọi được Inventory Service; hệ thống tự thử lại (`nextRetryAt`) |
 | `400 Bad Request` | - | Dữ liệu đầu vào sai, đơn không được tạo |
 
-gRPC (`inventory.v1.InventoryGrpc`): `GetProducts`, `CheckStock`, `ReserveStock`, `ReleaseStock`.
+gRPC (`inventory.v1.InventoryGrpc`): `GetProducts`, `CheckStock`, `ReserveStock`, `ReleaseStock`. Inventory Service còn có dịch vụ health check chuẩn của gRPC `grpc.health.v1.Health` (xem [Health check](#health-check)).
 
 Mọi response của Order API có header `X-Correlation-ID` (xem [Correlation ID](#correlation-id)). Gửi kèm header này để tự đặt mã theo dõi:
 
@@ -72,10 +74,13 @@ docker compose up --build
 Kiểm tra:
 
 ```bash
-curl http://localhost:5020/health
+docker compose ps                          # cột STATUS: cả bốn container (healthy)
+curl http://localhost:5020/health/ready    # Order Service: Order DB + Inventory Service
+curl http://localhost:5010/health/ready    # Inventory Service: Inventory DB
 curl http://localhost:5020/products
-curl http://localhost:5010/health      # Inventory Service + trạng thái kết nối DB
 ```
+
+Thứ tự khởi động theo healthcheck: hai CSDL `healthy` → `inventory-service` khởi động, áp dụng migration và `healthy` → `order-service`.
 
 Chạy client:
 
@@ -187,10 +192,11 @@ dotnet test InventorySystem.slnx
 
 | Project | Nội dung kiểm thử |
 |---|---|
-| `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự; `CorrelationIdMiddleware`: quy tắc nhận mã từ metadata `x-correlation-id` |
+| `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự; `CorrelationIdMiddleware`: quy tắc nhận mã từ metadata `x-correlation-id`; health check: mất Inventory DB → `Unhealthy`, Inventory DB treo → `Unhealthy` trong thời gian giới hạn, `HealthChecks:TimeoutSeconds` ≤ 0 bị từ chối |
 | `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → hoàn trả, xung đột cập nhật → không hoàn trả |
 | `tests/OrderService.Tests` – `OrderEndpointsTests` | Order API qua HTTP (`WebApplicationFactory`, thay Order DB bằng InMemory và gRPC client bằng bản giả): dữ liệu `POST /orders` sai → `400` kèm tên trường (gồm `items[i]` khi dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (cả `Unknown`/`Internal` đều `503`, không `500`); `GET /orders/{id}` → `404`; `GET /products` → `503` khi Inventory lỗi |
 | `tests/OrderService.Tests` – `CorrelationIdTests` | Header `X-Correlation-ID`: trả lại đúng mã client gửi, sinh mã mới khi thiếu hoặc không hợp lệ (ký tự lạ, dài quá 64), có cả ở response `400`/`404`; mã có hiệu lực lúc gọi Inventory; interceptor gRPC thêm metadata `x-correlation-id`, giữ metadata sẵn có, không ghi đè mã đã đặt |
+| `tests/OrderService.Tests` – `HealthEndpointsTests` | `/health/ready`: `200 Healthy`; Inventory lỗi, không phản hồi hoặc báo `NOT_SERVING` → `200 Degraded`; mất Order DB → `503 Unhealthy`. `/health/live` luôn `200`, không gọi phụ thuộc; `/health` giữ dạng JSON cũ |
 
 Inventory giả (`tests/OrderService.Tests/Fakes/FakeInventoryGrpcClient.cs`) ghi đè các phương thức ảo của gRPC client sinh từ `inventory.proto`, nên lớp bọc `InventoryClient` thật vẫn được dùng. Những gì InMemory không mô phỏng (độ dài cột, ràng buộc `CHECK`, `xmin`, giữ hàng đồng thời trong Inventory DB) do các script kiểm thử bằng Docker Compose bên dưới đảm nhận.
 
@@ -211,6 +217,12 @@ Kiểm thử Correlation ID: tạo đơn với `X-Correlation-ID` tự đặt, k
 
 ```bash
 ./scripts/correlation-test.sh http://localhost:5020
+```
+
+Kiểm thử health check: lần lượt dừng `inventory-service`, `inventory-db`, `order-db` (và treo `order-db` bằng `docker compose pause`), kiểm tra mã HTTP và nội dung của `/health/live`, `/health/ready`, `/health` cùng trạng thái `healthy`/`unhealthy` của container, rồi bật lại và chờ trở về `Healthy` (không tạo đơn):
+
+```bash
+./scripts/health-test.sh http://localhost:5020 http://localhost:5010
 ```
 
 Kiểm thử sự cố: dừng Inventory Service, tạo đơn (→ `Failed`), bật lại và chờ worker tự xử lý đơn thành `Confirmed`; sau đó lặp lại với `inventory-db` bị dừng (Inventory vẫn chạy, `GET /products` và `POST /orders` trả `503` thay vì `500`) và kiểm tra log Inventory có lời gọi của worker mang Correlation ID riêng (`worker-...`):
@@ -294,6 +306,35 @@ docker compose logs order-service inventory-service | grep "CorrelationId:demo-0
 docker compose logs order-service inventory-service | grep "CorrelationId:worker-"   # các lần worker xử lý lại
 ```
 
+### Health check
+
+Hai service dùng ASP.NET Core Health Checks, mỗi service có ba endpoint:
+
+| Endpoint | Kiểm tra | Kết quả |
+|---|---|---|
+| `/health/live` | Không kiểm tra phụ thuộc, chỉ cần tiến trình trả lời được HTTP | `200` |
+| `/health/ready` (Order) | `order-db`: kết nối Order DB; `inventory-service`: gọi `grpc.health.v1.Health/Check` của Inventory | Mất Order DB: `503 Unhealthy`. Chỉ mất Inventory: `200 Degraded` |
+| `/health/ready` (Inventory) | `inventory-db`: kết nối Inventory DB | Mất Inventory DB: `503 Unhealthy` |
+| `/health` | Chỉ CSDL của chính service, dạng JSON rút gọn có từ trước (`service`, `status`, `database`, `time`) | `200` hoặc `503` |
+
+Mất Inventory chỉ là `Degraded` vì Order API vẫn nhận đơn (đơn `Failed`, worker tự thử lại) và vẫn tra cứu được đơn; nếu coi là `Unhealthy` thì sự cố của Inventory sẽ kéo Order Service ra khỏi phục vụ theo. Ví dụ khi Inventory dừng:
+
+```json
+{
+  "service": "order-service",
+  "status": "Degraded",
+  "checks": [
+    { "name": "order-db", "status": "Healthy", "description": "Đã kết nối Order DB", "durationMs": 4.1 },
+    { "name": "inventory-service", "status": "Degraded", "description": "Không gọi được Inventory Service (Unavailable)", "durationMs": 12.6 }
+  ],
+  "time": "2026-12-15T15:30:00+00:00"
+}
+```
+
+- Inventory cung cấp giao thức health check chuẩn của gRPC trên cổng gRPC, trả `SERVING`/`NOT_SERVING` theo kiểm tra `inventory-db`. Order gọi một lần, không retry, kèm Correlation ID như các lời gọi khác.
+- Mỗi kiểm tra tối đa `HealthChecks__TimeoutSeconds` giây (3), CSDL hay Inventory treo không làm endpoint treo theo.
+- `docker-compose.yml` dùng `curl .../health/ready` làm `healthcheck` cho hai service (mỗi 5 giây, hỏng 3 lần liên tiếp thì `unhealthy`). Compose chỉ dùng trạng thái này cho thứ tự khởi động và hiển thị ở `docker compose ps`, không tự khởi động lại container `unhealthy`.
+
 ## Cơ sở dữ liệu Order (EF Core)
 
 Order Service dùng CSDL riêng (`order-db`), tự áp dụng migration khi khởi động (`Database__ApplyMigrationsOnStartup`).
@@ -329,6 +370,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `Database__ApplyMigrationsOnStartup` | Service tự áp dụng migration khi khởi động (mặc định `true`) |
 | `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
 | `Services__InventoryTimeoutSeconds`, `Services__InventoryMaxAttempts` | Deadline và số lần gọi gRPC tối đa sang Inventory |
+| `HealthChecks__TimeoutSeconds` | Thời gian tối đa của mỗi kiểm tra trong health check (mặc định 3 giây; biến `HEALTH_CHECK_TIMEOUT_SECONDS` trong `.env`) |
 | `OrderProcessing__*` | Số lần thử, giãn cách thử lại, chu kỳ worker (xem mục Khả năng chịu lỗi) |
 | `ORDER_API_URL` | Địa chỉ Order API cho Client (mặc định `http://localhost:5020`) |
 | `ORDER_API_TIMEOUT_SECONDS` | Thời gian chờ tối đa mỗi lời gọi của Client (mặc định 15 giây) |
@@ -339,13 +381,13 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 .
 ├── protos/inventory.proto          # gRPC contract
 ├── src/
-│   ├── InventoryService/           # gRPC server + Dockerfile (Correlation/: đọc Correlation ID từ metadata)
-│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile (Correlation/: middleware, interceptor)
+│   ├── InventoryService/           # gRPC server + Dockerfile (Correlation/: đọc Correlation ID từ metadata, HealthChecks/)
+│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile (Correlation/: middleware, interceptor; HealthChecks/)
 │   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
 ├── tests/
-│   ├── InventoryService.Tests/     # xUnit: StockRequestValidator, CorrelationIdMiddleware
-│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, Fakes/
-├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, demo
+│   ├── InventoryService.Tests/     # xUnit: StockRequestValidator, CorrelationIdMiddleware, health check
+│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, health check, Fakes/
+├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, health-test, demo
 ├── docs/
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
 │   └── DEMO.md                     # Kịch bản demo
@@ -355,4 +397,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
