@@ -1,5 +1,6 @@
 using InventorySystem.InventoryService.Correlation;
 using InventorySystem.InventoryService.Data;
+using InventorySystem.InventoryService.HealthChecks;
 using InventorySystem.InventoryService.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,6 +13,7 @@ var connectionString = builder.Configuration.GetConnectionString("InventoryDb")
 
 builder.Services.AddDbContext<InventoryDbContext>(options => options.UseNpgsql(connectionString));
 builder.Services.AddGrpc();
+builder.Services.AddInventoryHealthChecks(builder.Configuration);
 
 var app = builder.Build();
 
@@ -31,17 +33,6 @@ app.UseMiddleware<CorrelationIdMiddleware>();
 app.MapGrpcService<InventoryGrpcService>();
 
 app.MapGet("/", () => "Inventory Service - gRPC server. Dùng gRPC client để gọi InventoryGrpc.");
-app.MapGet("/health", async (InventoryDbContext db, CancellationToken ct) =>
-{
-    var databaseOk = await db.Database.CanConnectAsync(ct);
-    var body = new
-    {
-        service = "inventory-service",
-        status = databaseOk ? "Healthy" : "Unhealthy",
-        database = databaseOk ? "Connected" : "Unreachable",
-        time = DateTimeOffset.UtcNow,
-    };
-    return databaseOk ? Results.Ok(body) : Results.Json(body, statusCode: StatusCodes.Status503ServiceUnavailable);
-});
+app.MapInventoryHealthChecks();
 
 app.Run();
