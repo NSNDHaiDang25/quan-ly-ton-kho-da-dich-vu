@@ -196,6 +196,7 @@ dotnet test InventorySystem.slnx
 | `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → hoàn trả, xung đột cập nhật → không hoàn trả |
 | `tests/OrderService.Tests` – `OrderEndpointsTests` | Order API qua HTTP (`WebApplicationFactory`, thay Order DB bằng InMemory và gRPC client bằng bản giả): dữ liệu `POST /orders` sai → `400` kèm tên trường (gồm `items[i]` khi dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (cả `Unknown`/`Internal` đều `503`, không `500`); `GET /orders/{id}` → `404`; `GET /products` → `503` khi Inventory lỗi |
 | `tests/OrderService.Tests` – `CorrelationIdTests` | Header `X-Correlation-ID`: trả lại đúng mã client gửi, sinh mã mới khi thiếu hoặc không hợp lệ (ký tự lạ, dài quá 64), có cả ở response `400`/`404`; mã có hiệu lực lúc gọi Inventory; interceptor gRPC thêm metadata `x-correlation-id`, giữ metadata sẵn có, không ghi đè mã đã đặt |
+| `tests/OrderService.Tests` – `JsonLoggingTests` | Log JSON với cấu hình thật của Order Service: mọi dòng log xử lý đơn có `OrderId`, `CorrelationId`; đơn `Failed` có `NextRetryAt`; thời gian UTC, chữ tiếng Việt giữ nguyên; log kèm exception vẫn là một dòng JSON |
 | `tests/OrderService.Tests` – `HealthEndpointsTests` | `/health/ready`: `200 Healthy`; Inventory lỗi, không phản hồi hoặc báo `NOT_SERVING` → `200 Degraded`; mất Order DB → `503 Unhealthy`. `/health/live` luôn `200`, không gọi phụ thuộc; `/health` giữ dạng JSON cũ |
 
 Inventory giả (`tests/OrderService.Tests/Fakes/FakeInventoryGrpcClient.cs`) ghi đè các phương thức ảo của gRPC client sinh từ `inventory.proto`, nên lớp bọc `InventoryClient` thật vẫn được dùng. Những gì InMemory không mô phỏng (độ dài cột, ràng buộc `CHECK`, `xmin`, giữ hàng đồng thời trong Inventory DB) do các script kiểm thử bằng Docker Compose bên dưới đảm nhận.
@@ -217,6 +218,12 @@ Kiểm thử Correlation ID: tạo đơn với `X-Correlation-ID` tự đặt, k
 
 ```bash
 ./scripts/correlation-test.sh http://localhost:5020
+```
+
+Kiểm thử log JSON: khởi động lại hai service với `LOG_FORMAT=json`, tạo đơn rồi lọc log theo `OrderId` bằng `jq`; kiểm tra mọi dòng log là JSON hợp lệ, log của đơn ở cả hai service đều có `CorrelationId` của request, thời gian theo UTC. Cuối cùng khôi phục hai service theo `.env` và biến môi trường đã export (container được tạo lại nên log cũ của hai service bị mất):
+
+```bash
+./scripts/logging-test.sh http://localhost:5020
 ```
 
 Kiểm thử health check: lần lượt dừng `inventory-service`, `inventory-db`, `order-db` (và treo `order-db` bằng `docker compose pause`), kiểm tra mã HTTP và nội dung của `/health/live`, `/health/ready`, `/health` cùng trạng thái `healthy`/`unhealthy` của container, rồi bật lại và chờ trở về `Healthy` (không tạo đơn):
@@ -306,6 +313,72 @@ docker compose logs order-service inventory-service | grep "CorrelationId:demo-0
 docker compose logs order-service inventory-service | grep "CorrelationId:worker-"   # các lần worker xử lý lại
 ```
 
+### Structured logging
+
+Log ghi bằng message template nên mỗi tham số (`OrderId`, `Status`, `ElapsedMs`...) là một trường dữ liệu, không chỉ là chữ trong câu. Dạng in ra chọn bằng cấu hình `Logging__Console__FormatterName`, trong Docker Compose là biến `LOG_FORMAT`:
+
+| `LOG_FORMAT` | Dạng log | Dùng khi |
+|---|---|---|
+| `simple` (mặc định) | Một dòng chữ, giờ của container, scope in kèm (`OrderId:<mã đơn>`, `CorrelationId:<mã>`) | Đọc trực tiếp, lọc bằng `grep` |
+| `json` | Mỗi dòng một đối tượng JSON, thời gian đầy đủ theo UTC | Lọc theo trường bằng `jq`, đưa vào hệ thống gom log |
+
+```bash
+LOG_FORMAT=json docker compose up -d --build                                # đặt LOG_FORMAT=json trong .env nếu muốn giữ lâu dài
+Logging__Console__FormatterName=json dotnet run --project src/OrderService   # khi chạy bằng .NET SDK
+```
+
+Một dòng log JSON (xuống dòng cho dễ đọc, lược bớt các scope có sẵn của ASP.NET Core như `RequestPath`, `TraceId`):
+
+```json
+{
+  "Timestamp": "2026-12-16T15:30:12.345+00:00",
+  "EventId": 0,
+  "LogLevel": "Information",
+  "Category": "InventorySystem.OrderService.Services.OrderProcessor",
+  "Message": "Đơn 0193c1f2-... chuyển sang Confirmed (lần thử 1/5)",
+  "State": { "OrderId": "0193c1f2-...", "Status": "Confirmed", "Attempt": 1, "MaxAttempts": 5, "{OriginalFormat}": "..." },
+  "Scopes": [
+    { "Message": "CorrelationId:demo-001", "CorrelationId": "demo-001" },
+    { "Message": "OrderId:0193c1f2-...", "OrderId": "0193c1f2-..." }
+  ]
+}
+```
+
+| Trường | Vị trí | Ý nghĩa |
+|---|---|---|
+| `OrderId` | `Scopes` (các dòng log ghi trong lúc xử lý đơn ở cả hai service) | Mã đơn, giống `id` mà Order API trả về |
+| `CorrelationId` | `Scopes` (mọi dòng log trong một request, lời gọi gRPC hoặc lần xử lý lại của worker) | Mã theo dõi, xem mục [Correlation ID](#correlation-id) |
+| `Status`, `Attempt`, `MaxAttempts`, `NextRetryAt` | `State` (Order Service) | Kết quả mỗi lần xử lý đơn |
+| `StatusCode`, `ElapsedMs` | `State` (Order Service, lời gọi `ReserveStock`) | Mã lỗi gRPC, thời gian gọi Inventory |
+
+**Lọc log theo đơn**: lấy toàn bộ log của một đơn ở cả hai service, sắp theo thời gian, kèm Correlation ID. Một đơn được worker thử lại có nhiều Correlation ID (request ban đầu và các mã `worker-...`), nên lọc theo `OrderId` để thấy mọi lần xử lý:
+
+```bash
+docker compose logs --no-log-prefix order-service inventory-service \
+  | jq -rR --arg id "<mã đơn>" 'fromjson? | objects | select(any(.Scopes[]?; .OrderId? == $id))
+      | [.Timestamp, .LogLevel, (first(.Scopes[]? | .CorrelationId? // empty) // "-"),
+         (.Message | gsub("\\s*\n\\s*"; " "))] | join(" ")' \
+  | sort
+```
+
+Lỗi không lường trước do framework ghi sau khi đã thoát khỏi luồng xử lý đơn (ví dụ `Error when executing service method 'ReserveStock'` của gRPC server khi mất Inventory DB, hoặc lỗi `500` của Order API) chỉ còn `CorrelationId`. Muốn xem cả các dòng này thì lấy Correlation ID từ kết quả trên rồi lọc tiếp bằng bộ lọc đầu tiên dưới đây.
+
+Vài bộ lọc khác (thay phần chương trình `jq`):
+
+```bash
+# Mọi log của một Correlation ID
+docker compose logs --no-log-prefix order-service inventory-service \
+  | jq -cR --arg cid "demo-001" 'fromjson? | objects | select(any(.Scopes[]?; .CorrelationId? == $cid))'
+# Cảnh báo và lỗi
+docker compose logs --no-log-prefix order-service inventory-service \
+  | jq -cR 'fromjson? | objects | select(.LogLevel | IN("Warning", "Error", "Critical"))'
+# Lời gọi ReserveStock chậm hơn 500 ms
+docker compose logs --no-log-prefix order-service \
+  | jq -cR 'fromjson? | objects | select(.State.ElapsedMs? > 500) | {Timestamp, Message}'
+```
+
+Thời gian của dạng JSON cấu hình ở `Logging:Console:JsonFormatterOptions` trong `appsettings.json`, tách khỏi `FormatterOptions` (đang đặt giờ ngắn gọn cho dạng `simple`). Chữ tiếng Việt được giữ nguyên, không bị đổi thành `\uXXXX`. Scope trong log JSON vẫn có chuỗi `OrderId:<mã đơn>` và `CorrelationId:<mã>` nên các lệnh `grep` ở trên dùng được cho cả hai dạng.
+
 ### Health check
 
 Hai service dùng ASP.NET Core Health Checks, mỗi service có ba endpoint:
@@ -371,6 +444,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 | `Database__SeedSampleData` | Seed sản phẩm mẫu khi DB trống (mặc định `true`) |
 | `Services__InventoryTimeoutSeconds`, `Services__InventoryMaxAttempts` | Deadline và số lần gọi gRPC tối đa sang Inventory |
 | `HealthChecks__TimeoutSeconds` | Thời gian tối đa của mỗi kiểm tra trong health check (mặc định 3 giây; biến `HEALTH_CHECK_TIMEOUT_SECONDS` trong `.env`) |
+| `Logging__Console__FormatterName` | Dạng log `simple` hoặc `json` (mặc định `simple`; biến `LOG_FORMAT` trong `.env`, xem mục Structured logging) |
 | `OrderProcessing__*` | Số lần thử, giãn cách thử lại, chu kỳ worker (xem mục Khả năng chịu lỗi) |
 | `ORDER_API_URL` | Địa chỉ Order API cho Client (mặc định `http://localhost:5020`) |
 | `ORDER_API_TIMEOUT_SECONDS` | Thời gian chờ tối đa mỗi lời gọi của Client (mặc định 15 giây) |
@@ -381,13 +455,13 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 .
 ├── protos/inventory.proto          # gRPC contract
 ├── src/
-│   ├── InventoryService/           # gRPC server + Dockerfile (Correlation/: đọc Correlation ID từ metadata, HealthChecks/)
-│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile (Correlation/: middleware, interceptor; HealthChecks/)
+│   ├── InventoryService/           # gRPC server + Dockerfile (Correlation/: đọc Correlation ID từ metadata, HealthChecks/, Logging/: log JSON)
+│   ├── OrderService/               # REST Minimal API + gRPC client + Dockerfile (Correlation/: middleware, interceptor; HealthChecks/; Logging/: log JSON)
 │   └── Client/                     # Console client (Api/: gọi Order API, Views/: hiển thị bảng, Cli/: chế độ dòng lệnh)
 ├── tests/
 │   ├── InventoryService.Tests/     # xUnit: StockRequestValidator, CorrelationIdMiddleware, health check
-│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, health check, Fakes/
-├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, health-test, demo
+│   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, health check, log JSON, Fakes/
+├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, health-test, logging-test, demo
 ├── docs/
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
 │   └── DEMO.md                     # Kịch bản demo
@@ -397,4 +471,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Đã xong structured logging: log JSON tuỳ chọn (`LOG_FORMAT=json`), trường `OrderId`, `CorrelationId` nhất quán ở hai service, hướng dẫn lọc log theo đơn bằng `jq` (kiểm thử xUnit và `scripts/logging-test.sh`). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
