@@ -59,7 +59,7 @@ public sealed class InventoryClient(
     {
         logger.LogInformation("Gọi gRPC Inventory.ReleaseStock cho đơn {OrderId}", orderId);
         var reply = await grpc.ReleaseStockAsync(new ReleaseStockRequest { OrderId = orderId.ToString() }, deadline: Deadline, cancellationToken: ct);
-        logger.LogInformation("Inventory.ReleaseStock đơn {OrderId}: {Message}", orderId, reply.Message);
+        logger.LogInformation("Inventory.ReleaseStock đơn {OrderId}: {Result}", orderId, reply.Message);
         return reply;
     }
 }

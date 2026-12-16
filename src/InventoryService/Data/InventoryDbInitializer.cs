@@ -28,7 +28,7 @@ public static class InventoryDbInitializer
             }
             catch (NpgsqlException ex) when (attempt < MaxAttempts)
             {
-                logger.LogWarning("Chưa kết nối được Inventory DB (lần {Attempt}/{MaxAttempts}): {Message}. Thử lại sau {Delay} giây",
+                logger.LogWarning("Chưa kết nối được Inventory DB (lần {Attempt}/{MaxAttempts}): {Error}. Thử lại sau {Delay} giây",
                     attempt, MaxAttempts, ex.Message, RetryDelay.TotalSeconds);
                 await Task.Delay(RetryDelay, ct);
             }

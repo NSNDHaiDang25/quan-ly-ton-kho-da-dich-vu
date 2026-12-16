@@ -95,9 +95,18 @@ public sealed class OrderProcessor(
             throw;
         }
 
-        logger.LogInformation("Đơn {OrderId} chuyển sang {Status} (lần thử {Attempt}/{MaxAttempts}{Retry})",
-            order.Id, order.Status, order.ProcessingAttempts, Options.MaxAttempts,
-            order.NextRetryAt is null ? "" : $", thử lại lúc {order.NextRetryAt:HH:mm:ss}");
+        // Hai message template riêng để mỗi tham số là một giá trị có nghĩa. NextRetryAt đổi sẵn sang ISO 8601:
+        // formatter JSON bỏ qua định dạng trong template và ghi DateTimeOffset theo dạng MM/dd/yyyy.
+        if (order.NextRetryAt is { } nextRetryAt)
+        {
+            logger.LogInformation("Đơn {OrderId} chuyển sang {Status} (lần thử {Attempt}/{MaxAttempts}), thử lại lúc {NextRetryAt}",
+                order.Id, order.Status, order.ProcessingAttempts, Options.MaxAttempts, nextRetryAt.ToString("O"));
+        }
+        else
+        {
+            logger.LogInformation("Đơn {OrderId} chuyển sang {Status} (lần thử {Attempt}/{MaxAttempts})",
+                order.Id, order.Status, order.ProcessingAttempts, Options.MaxAttempts);
+        }
     }
 
     private async Task ReserveAsync(Order order)
