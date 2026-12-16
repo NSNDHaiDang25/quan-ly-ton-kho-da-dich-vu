@@ -5,10 +5,14 @@ using InventorySystem.OrderService.Correlation;
 using InventorySystem.OrderService.Data;
 using InventorySystem.OrderService.Endpoints;
 using InventorySystem.OrderService.HealthChecks;
+using InventorySystem.OrderService.Logging;
 using InventorySystem.OrderService.Services;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Dạng log (simple hoặc json) chọn bằng cấu hình Logging:Console:FormatterName.
+builder.Services.ConfigureJsonConsoleLog(builder.Configuration);
 
 // Địa chỉ, timeout, số lần retry của Inventory Service lấy từ cấu hình (appsettings / biến môi trường Services__...).
 var inventoryOptions = builder.Configuration.GetSection(InventoryClientOptions.SectionName).Get<InventoryClientOptions>()

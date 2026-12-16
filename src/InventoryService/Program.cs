@@ -1,10 +1,14 @@
 using InventorySystem.InventoryService.Correlation;
 using InventorySystem.InventoryService.Data;
 using InventorySystem.InventoryService.HealthChecks;
+using InventorySystem.InventoryService.Logging;
 using InventorySystem.InventoryService.Services;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Dạng log (simple hoặc json) chọn bằng cấu hình Logging:Console:FormatterName.
+builder.Services.ConfigureJsonConsoleLog(builder.Configuration);
 
 // Cổng và giao thức (HTTP/1 cho health, HTTP/2 cho gRPC) cấu hình trong appsettings.json
 // hoặc biến môi trường Kestrel__Endpoints__..., không viết cứng trong mã nguồn.
