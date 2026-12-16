@@ -64,6 +64,8 @@ jobs:
         run: ./scripts/cli-test.sh http://localhost:5020
       - name: Health test - /health/live, /health/ready, healthcheck của container khi dừng Inventory, Inventory DB, Order DB
         run: ./scripts/health-test.sh http://localhost:5020 http://localhost:5010
+      - name: Logging test - log JSON (LOG_FORMAT=json), lọc log theo đơn bằng trường OrderId, CorrelationId ở hai service
+        run: ./scripts/logging-test.sh http://localhost:5020
       - name: Demo - xoá dữ liệu, chạy lần lượt các tình huống trong docs/DEMO.md bằng Client
         run: ./scripts/demo.sh --reset http://localhost:5020
       - name: Health check các service
