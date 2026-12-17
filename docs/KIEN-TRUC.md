@@ -12,6 +12,8 @@ Tài liệu này giải thích hệ thống được chia thành những phần 
 3. [Luồng tạo đơn](#3-luồng-tạo-đơn)
 4. [Nhiều đơn đồng thời](#4-nhiều-đơn-đồng-thời)
 5. [Sự cố Inventory](#5-sự-cố-inventory)
+6. [Quyết định thiết kế](#6-quyết-định-thiết-kế)
+7. [Giới hạn đã biết](#7-giới-hạn-đã-biết)
 
 ## 1. Sơ đồ thành phần
 
@@ -311,3 +313,84 @@ Hàng đã giữ xong nhưng lệnh lưu đơn báo lỗi. Kết nối có thể
 | Đã là `Confirmed` | Giữ nguyên hàng | Trả 201 như bình thường |
 | Chưa phải `Confirmed` | Gọi `ReleaseStock` | Trả 500. Worker xử lý lại đơn sau đó, Inventory trả `FailedPrecondition` và đơn dừng ở `Failed`, khách cần đặt lại |
 | Không đọc được | Không hoàn trả | Trả 500. Khi Order DB hoạt động lại, worker gọi `ReserveStock` với cùng `order_id`, nhận kết quả cũ và lưu `Confirmed` |
+
+## 6. Quyết định thiết kế
+
+### Mỗi service một CSDL riêng
+
+- **Chọn**: hai PostgreSQL tách biệt, không service nào đọc CSDL của service kia.
+- **Lý do**: đổi bảng của Inventory không làm hỏng Order Service; dữ liệu của mỗi bên sao lưu riêng, sự cố ở CSDL này không làm dừng CSDL kia. Khi Inventory DB dừng, khách vẫn tra cứu được đơn.
+- **Đánh đổi**: không có transaction chung và khoá ngoại giữa đơn và tồn kho. Hệ thống chấp nhận nhất quán cuối cùng: trong một khoảng ngắn, hàng có thể đã giữ mà đơn chưa `Confirmed`. Idempotent, thử lại và `ReleaseStock` đưa hai bên về khớp nhau.
+
+### REST phía ngoài, gRPC phía trong
+
+- **Chọn**: Client gọi Order API bằng REST/JSON; Order gọi Inventory bằng gRPC.
+- **Lý do**: REST dễ gọi từ `curl` hay bất kỳ client nào. Giữa hai service, gRPC có hợp đồng kiểu chặt chẽ trong `inventory.proto`, sinh code cho cả hai phía, có sẵn deadline, retry và mã lỗi chuẩn.
+- **Đánh đổi**: cần công cụ riêng (`grpcurl`) để gọi thử Inventory, và phải mở cổng HTTP/2 riêng khi không dùng TLS.
+
+### Gọi đồng bộ, không dùng message broker
+
+- **Chọn**: Order chờ kết quả `ReserveStock` ngay trong request.
+- **Lý do**: khách biết liền còn hàng hay không; hệ thống chỉ có hai service nên thêm RabbitMQ/Kafka làm tăng phần phải vận hành mà chưa cần.
+- **Đánh đổi**: Inventory chậm thì `POST /orders` chậm theo, nhưng thời gian chờ bị chặn bởi deadline 5 giây. Worker và Order DB đóng vai trò hàng đợi thử lại đơn giản.
+
+### Idempotent theo `order_id`
+
+- **Chọn**: `order_id` là khoá. Đơn đã giữ được hàng thì gọi lại `ReserveStock` trả kết quả cũ, gọi lại `ReleaseStock` không cộng thêm. Lần trước bị thiếu hàng thì không có gì được ghi, gọi lại sẽ kiểm tra tồn kho mới. Đơn đã hoàn trả thì `ReserveStock` trả `FailedPrecondition`.
+- **Lý do**: khi hết deadline, bên gọi không thể biết bên kia đã làm hay chưa. Cách an toàn duy nhất là gọi lại được mà không gây tác dụng phụ; mọi cơ chế thử lại trong hệ thống dựa vào điều này.
+- **Cách bảo đảm khi hai yêu cầu trùng chạy song song**: với `ReserveStock`, chỉ mục duy nhất (`OrderId`, `ProductId`) không cho trừ kho hai lần, và `StockReservations` được đọc sau `Products` để không báo thiếu hàng cho đơn vừa giữ xong. Với `ReleaseStock`, các dòng giữ hàng của đơn được khoá bằng `SELECT ... FOR UPDATE`, yêu cầu đến sau chờ rồi thấy không còn gì để hoàn trả.
+
+Idempotent chỉ áp dụng giữa Order và Inventory. `POST /orders` thì không: client gửi hai lần là hai đơn khác nhau.
+
+### Optimistic concurrency cho tồn kho
+
+- **Chọn**: số lượng trong `Products` dùng cột hệ thống `xmin` của PostgreSQL làm concurrency token, xung đột thì đọc lại và thử lại.
+- **Lý do**: phần lớn đơn đặt sản phẩm khác nhau nên hiếm khi xung đột, không phải khoá từ lúc đọc (`SELECT ... FOR UPDATE`). `xmin` có sẵn, không cần thêm cột phiên bản tự quản lý. EF Core hỗ trợ trực tiếp.
+- **Đánh đổi**: khi rất nhiều đơn dồn vào một sản phẩm thì phải thử lại nhiều lần. Giới hạn 10 lần, thời gian chờ ngẫu nhiên tăng dần giúp các đơn bớt va nhau.
+- `Orders` cũng dùng `xmin` để request và worker không ghi đè trạng thái của nhau: bên lưu sau nhận lỗi xung đột và bỏ kết quả của mình.
+
+### Deadline và retry
+
+- **Chọn**: mỗi lời gọi nghiệp vụ sang Inventory có deadline 5 giây, tính gộp cả các lần retry. Kênh gRPC chỉ tự gọi lại khi `Unavailable` hoặc `Aborted`, tối đa 4 lần, mỗi lần chờ một khoảng ngẫu nhiên; mức trần của khoảng này bắt đầu từ 0,3 giây, gấp đôi sau mỗi lần và không quá 2 giây.
+- **Lý do**: không có deadline thì Inventory treo sẽ kéo Order Service treo theo. Hai mã trên là lỗi có khả năng hết ngay nếu thử lại.
+- **Phân loại lỗi** sau khi kênh gRPC đã bỏ cuộc:
+
+| Mã gRPC | Đơn | Vì sao |
+|---|---|---|
+| `InvalidArgument` | `Rejected` | Dữ liệu sai, gọi lại cũng không khác |
+| `FailedPrecondition` | `Failed`, không thử lại | Hàng của đơn đã hoàn trả trước đó, khách cần đặt lại |
+| Các mã còn lại (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`...) | `Failed`, có hẹn thử lại | Có thể là lỗi tạm thời; số lần thử có giới hạn nên vẫn dừng nếu lỗi không hết |
+
+### Worker thử lại và bù trừ
+
+- **Chọn**: `OrderRecoveryWorker` là `BackgroundService` ngay trong Order Service, quét Order DB theo chu kỳ. Lịch thử lại nằm trong cột `NextRetryAt`.
+- **Lý do**: lịch thử lại lưu trong CSDL nên không mất khi service khởi động lại; không cần thêm thành phần nào.
+- **Giãn cách** tăng theo số lần đã thử (10, 20, 30, 40 giây, tối đa 60) để không dồn thêm tải vào Inventory vừa hồi phục.
+- **Bù trừ**: hết lượt thử, hoặc đã giữ hàng mà chắc chắn đơn chưa được lưu, thì gọi `ReleaseStock`. Đây là dạng rút gọn của mẫu Saga: mỗi bước có một thao tác ngược lại thay cho rollback chung.
+
+### Quan sát hệ thống
+
+- **Correlation ID** đi từ header `X-Correlation-ID` sang gRPC metadata và vào log cả hai service, nên ghép được log của một request qua nhiều tiến trình. Worker sinh mã riêng `worker-...` cho mỗi lần xử lý lại; `OrderId` nối các lần đó với nhau.
+- **Health check** tách `live` (tiến trình còn chạy) và `ready` (phụ thuộc dùng được). Mất Inventory chỉ làm Order `Degraded` với HTTP 200, vì Order vẫn nhận và tra cứu được đơn; nếu báo 503 thì sự cố của một service lan sang service kia.
+- **Log JSON** bật bằng `LOG_FORMAT=json` khi cần lọc theo trường.
+
+Chi tiết và lệnh lọc log: xem [README](../README.md#correlation-id).
+
+### Kiểm chứng
+
+| Tính chất | Kiểm thử trong CI |
+|---|---|
+| Không bán quá số hàng có khi nhiều đơn đồng thời | `scripts/concurrency-test.sh` |
+| `ReserveStock`, `ReleaseStock` idempotent, gọi lần lượt và gọi song song | `scripts/grpc-test.sh` |
+| Inventory hoặc Inventory DB dừng, đơn tự phục hồi | `scripts/fault-test.sh` |
+| Hết lượt thử thì hoàn trả hàng và dừng | `scripts/retry-exhausted-test.sh`, `OrderProcessorTests` |
+| Phân loại mã lỗi gRPC, bù trừ khi Order DB lỗi | `OrderProcessorTests` |
+| Correlation ID xuyên suốt hai service | `scripts/correlation-test.sh`, `CorrelationIdTests` |
+| `live`, `ready` đúng khi từng phần dừng | `scripts/health-test.sh`, `HealthEndpointsTests` |
+
+## 7. Giới hạn đã biết
+
+- **Một bản Order Service.** Nếu chạy nhiều bản, các worker có thể cùng xử lý một đơn. Đa số trường hợp vẫn đúng nhờ idempotent và `xmin`, nhưng ở lượt thử cuối, một bản có thể gọi `ReleaseStock` trong khi bản kia vừa lưu `Confirmed`. Muốn mở rộng cần cho worker nhận việc độc quyền, ví dụ `SELECT ... FOR UPDATE SKIP LOCKED`.
+- **`ReleaseStock` không chặn trước lần giữ hàng đến muộn.** Nếu đơn chưa có dòng giữ hàng nào, `ReleaseStock` không để lại dấu vết. Một `ReserveStock` cũ còn đang chạy ở Inventory và ghi xong sau đó vẫn giữ được hàng cho đơn đã dừng. Khả năng này rất nhỏ vì lời gọi bị huỷ khi hết deadline.
+- **Chưa có bảo mật.** Order API không xác thực người dùng, gRPC giữa hai service không dùng TLS; phù hợp để chạy thử, không phù hợp để đưa ra Internet.
+- **Chưa có bước sau khi giữ hàng.** Đơn `Confirmed` giữ hàng vô thời hạn: chưa có API huỷ đơn, xuất kho hay tự nhả hàng sau một thời gian.
