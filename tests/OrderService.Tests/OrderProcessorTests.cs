@@ -295,6 +295,45 @@ public sealed class OrderProcessorTests
     }
 
     [Fact]
+    public async Task CreateAsync_LuuConfirmedBaoLoiNhungDaCommit_KhongHoanTraHang()
+    {
+        // Order DB đã ghi Confirmed rồi kết nối mới đứt: hoàn trả hàng lúc này sẽ làm đơn Confirmed không còn hàng giữ.
+        await using var db = NewDb(new FailingAfterSaveInterceptor(2, () => new DbUpdateException("Mất kết nối giả lập")));
+
+        var order = await CreateOrderAsync(NewProcessor(db));
+
+        Assert.Equal(OrderStatus.Confirmed, order.Status);
+        Assert.Equal(OrderStatus.Confirmed, (await LoadAsync(order.Id)).Status);
+        Assert.Empty(_inventory.ReleaseCalls);
+    }
+
+    [Fact]
+    public async Task CreateAsync_LuuDonLoiVaKhongDocLaiDuoc_KhongHoanTra_ThuLaiThanhConfirmed()
+    {
+        // Đóng DbContext ngay lúc lưu để câu đọc lại trạng thái cũng lỗi, giống khi Order DB dừng hẳn.
+        OrderDbContext? db = null;
+        db = NewDb(new FailingSaveChangesInterceptor(2, () =>
+        {
+            db!.Dispose();
+            return new DbUpdateException("Order DB dừng giả lập");
+        }));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => CreateOrderAsync(NewProcessor(db)));
+
+        Assert.Empty(_inventory.ReleaseCalls);
+        var orderId = Guid.Parse(Assert.Single(_inventory.ReserveCalls).OrderId);
+        Assert.Equal(OrderStatus.Pending, (await LoadAsync(orderId)).Status);
+
+        // Order DB hoạt động lại: worker xử lý đơn Pending bị bỏ dở, gọi ReserveStock với cùng order_id.
+        await using var retryDb = NewDb();
+        var order = await retryDb.Orders.Include(o => o.Items).SingleAsync(o => o.Id == orderId);
+        await NewProcessor(retryDb).ProcessAsync(order);
+
+        Assert.Equal(OrderStatus.Confirmed, (await LoadAsync(orderId)).Status);
+        Assert.Empty(_inventory.ReleaseCalls);
+    }
+
+    [Fact]
     public async Task CreateAsync_XungDotCapNhatDon_KhongHoanTraHang()
     {
         // Luồng khác (request hoặc worker) đã lưu đơn trước: không được hoàn trả lần giữ hàng mà luồng đó đã ghi nhận.

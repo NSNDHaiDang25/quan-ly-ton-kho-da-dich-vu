@@ -14,7 +14,7 @@ namespace InventorySystem.OrderService.Services;
 /// 3. Cập nhật trạng thái: Confirmed (giữ được hàng), Rejected (thiếu hàng), Failed (Inventory không phản hồi).
 /// Đơn Failed được OrderRecoveryWorker thử lại sau (ReserveStock idempotent theo order_id nên gọi lại an toàn);
 /// hết số lần thử thì gọi ReleaseStock hoàn trả phần hàng có thể đã giữ rồi dừng.
-/// Khi đã giữ hàng mà không lưu được đơn, cũng gọi ReleaseStock để hoàn trả (bù trừ).
+/// Khi đã giữ hàng mà chắc chắn đơn chưa được lưu Confirmed, cũng gọi ReleaseStock để hoàn trả (bù trừ).
 /// </summary>
 public sealed class OrderProcessor(
     OrderDbContext db,
@@ -87,12 +87,28 @@ public sealed class OrderProcessor(
         }
         catch (Exception ex) when (order.Status == OrderStatus.Confirmed && ex is not DbUpdateConcurrencyException)
         {
-            // Đã giữ hàng nhưng không lưu được trạng thái đơn (Order DB lỗi): hoàn trả hàng để tồn kho không bị giữ "treo".
+            // Đã giữ hàng nhưng lưu trạng thái đơn báo lỗi (Order DB lỗi): hoàn trả hàng để tồn kho không bị giữ "treo".
             // Không hoàn trả khi gặp DbUpdateConcurrencyException: luồng khác (request hoặc worker) đã lưu đơn trước,
             // và vì ReserveStock idempotent nên luồng đó rất có thể đã lưu Confirmed với cùng lần giữ hàng này.
-            logger.LogError(ex, "Không lưu được đơn {OrderId} sau khi đã giữ hàng, hoàn trả hàng", order.Id);
-            await TryReleaseAsync(order.Id);
-            throw;
+            // Kết nối có thể đứt sau khi PostgreSQL đã COMMIT, nên phải đọc lại trạng thái thật trước khi hoàn trả:
+            // hoàn trả hàng của một đơn đã lưu Confirmed sẽ làm bán quá số hàng có.
+            switch (await ReadSavedStatusAsync(order.Id))
+            {
+                case OrderStatus.Confirmed:
+                    logger.LogWarning(ex, "Lưu đơn {OrderId} báo lỗi nhưng Order DB đã ghi Confirmed, giữ nguyên hàng", order.Id);
+                    break;
+
+                case null:
+                    // Không đọc được Order DB: chưa biết đơn đã lưu hay chưa nên không hoàn trả. Nếu đơn chưa lưu,
+                    // worker xử lý lại sau và nhận kết quả giữ hàng cũ (ReserveStock idempotent).
+                    logger.LogError(ex, "Không lưu được đơn {OrderId} và không đọc lại được trạng thái, chờ worker xử lý lại", order.Id);
+                    throw;
+
+                default:
+                    logger.LogError(ex, "Không lưu được đơn {OrderId} sau khi đã giữ hàng, hoàn trả hàng", order.Id);
+                    await TryReleaseAsync(order.Id);
+                    throw;
+            }
         }
 
         // Hai message template riêng để mỗi tham số là một giá trị có nghĩa. NextRetryAt đổi sẵn sang ISO 8601:
@@ -199,6 +215,24 @@ public sealed class OrderProcessor(
         {
             logger.LogError(ex, "Không hoàn trả được hàng cho đơn {OrderId}", orderId);
             return false;
+        }
+    }
+
+    /// <summary>Đọc trạng thái đơn đang có trong Order DB; null nếu không đọc được.</summary>
+    private async Task<OrderStatus?> ReadSavedStatusAsync(Guid orderId)
+    {
+        try
+        {
+            return await db.Orders
+                .AsNoTracking()
+                .Where(o => o.Id == orderId)
+                .Select(o => (OrderStatus?)o.Status)
+                .FirstOrDefaultAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Không đọc lại được trạng thái đơn {OrderId} từ Order DB", orderId);
+            return null;
         }
     }
 
