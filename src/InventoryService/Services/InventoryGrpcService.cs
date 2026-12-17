@@ -100,6 +100,14 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
             db.ChangeTracker.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
 
+            // Đọc Products trước, StockReservations sau: ở mức READ COMMITTED mỗi câu SELECT thấy dữ liệu mới nhất
+            // lúc nó chạy. Nếu đọc ngược lại, yêu cầu trùng order_id vừa giữ hết hàng và COMMIT giữa hai câu đọc
+            // sẽ làm lời gọi này báo "không đủ hàng" cho một đơn thật ra đã giữ được hàng.
+            var ids = requested.Keys.ToList();
+            var products = await db.Products
+                .Where(p => ids.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, ct);
+
             var existing = await db.StockReservations
                 .AsNoTracking()
                 .Where(r => r.OrderId == orderId)
@@ -109,11 +117,6 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
             {
                 return AlreadyReserved(orderId, existing);
             }
-
-            var ids = requested.Keys.ToList();
-            var products = await db.Products
-                .Where(p => ids.Contains(p.Id))
-                .ToDictionaryAsync(p => p.Id, ct);
 
             var shortages = FindShortages(requested, products);
             if (shortages.Count > 0)
@@ -192,8 +195,16 @@ public sealed class InventoryGrpcService(InventoryDbContext db, ILogger<Inventor
             db.ChangeTracker.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
 
+            // FOR UPDATE: hai lời gọi ReleaseStock trùng order_id phải chờ nhau. Lời gọi sau, khi nhận được khoá,
+            // PostgreSQL kiểm tra lại điều kiện Status nên không còn thấy dòng vừa Released và không cộng kho lần hai
+            // (xmin của Products không đủ: lời gọi sau có thể đọc Products sau khi lời gọi trước đã COMMIT).
             var reservations = await db.StockReservations
-                .Where(r => r.OrderId == orderId && r.Status == ReservationStatus.Reserved)
+                .FromSql($"""
+                    SELECT * FROM "StockReservations"
+                    WHERE "OrderId" = {orderId} AND "Status" = {nameof(ReservationStatus.Reserved)}
+                    ORDER BY "ProductId"
+                    FOR UPDATE
+                    """)
                 .ToListAsync(ct);
 
             if (reservations.Count == 0)
