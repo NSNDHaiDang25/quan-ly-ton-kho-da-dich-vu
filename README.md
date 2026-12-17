@@ -13,6 +13,8 @@ Client (Console) --REST--> Order API ─┐
                                       └──────> Order DB (PostgreSQL)
 ```
 
+Sơ đồ thành phần, sơ đồ tuần tự (tạo đơn, đơn đồng thời, sự cố Inventory) và lý do của từng quyết định thiết kế: [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md).
+
 | Thành phần | Công nghệ | Cổng (máy host) |
 |---|---|---|
 | `src/OrderService` | ASP.NET Core Minimal API (.NET 10), gRPC client | 5020 (REST) |
@@ -193,7 +195,7 @@ dotnet test InventorySystem.slnx
 | Project | Nội dung kiểm thử |
 |---|---|
 | `tests/InventoryService.Tests` | `StockRequestValidator`: gộp dòng trùng sản phẩm, mã sản phẩm trống, số lượng ≤ 0, danh sách rỗng, tổng số lượng vượt giới hạn `int` (trả `InvalidArgument`), `order_id` trống/quá 64 ký tự; `CorrelationIdMiddleware`: quy tắc nhận mã từ metadata `x-correlation-id`; health check: mất Inventory DB → `Unhealthy`, Inventory DB treo → `Unhealthy` trong thời gian giới hạn, `HealthChecks:TimeoutSeconds` ≤ 0 bị từ chối |
-| `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → hoàn trả, xung đột cập nhật → không hoàn trả |
+| `tests/OrderService.Tests` – `OrderProcessorTests` | `OrderProcessor` với Inventory giả và Order DB trong bộ nhớ (EF Core InMemory): `Confirmed`, `Rejected` (liệt kê tối đa 10 sản phẩm thiếu), `InvalidArgument` → `Rejected`, lỗi tạm thời (`Unavailable`, `DeadlineExceeded`, `Aborted`, `Unknown`, `Internal`) → `Failed` có hẹn thử lại, giãn cách tăng dần và không vượt tối đa, `FailedPrecondition` → `Failed` không thử lại, hết lượt thử → `ReleaseStock` rồi dừng (hoặc hẹn lại chỉ để hoàn trả), lý do dài bị rút gọn ≤ 1000 ký tự, lưu đơn lỗi sau khi giữ hàng → đọc lại trạng thái: chưa lưu thì hoàn trả, đã lưu `Confirmed` hoặc không đọc được thì không hoàn trả, xung đột cập nhật → không hoàn trả |
 | `tests/OrderService.Tests` – `OrderEndpointsTests` | Order API qua HTTP (`WebApplicationFactory`, thay Order DB bằng InMemory và gRPC client bằng bản giả): dữ liệu `POST /orders` sai → `400` kèm tên trường (gồm `items[i]` khi dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (cả `Unknown`/`Internal` đều `503`, không `500`); `GET /orders/{id}` → `404`; `GET /products` → `503` khi Inventory lỗi |
 | `tests/OrderService.Tests` – `CorrelationIdTests` | Header `X-Correlation-ID`: trả lại đúng mã client gửi, sinh mã mới khi thiếu hoặc không hợp lệ (ký tự lạ, dài quá 64), có cả ở response `400`/`404`; mã có hiệu lực lúc gọi Inventory; interceptor gRPC thêm metadata `x-correlation-id`, giữ metadata sẵn có, không ghi đè mã đã đặt |
 | `tests/OrderService.Tests` – `JsonLoggingTests` | Log JSON với cấu hình thật của Order Service: mọi dòng log xử lý đơn có `OrderId`, `CorrelationId`; đơn `Failed` có `NextRetryAt`; thời gian UTC, chữ tiếng Việt giữ nguyên; log kèm exception vẫn là một dòng JSON |
@@ -271,15 +273,15 @@ Inventory Service dùng EF Core + Npgsql. Khi khởi động, service tự áp d
 - `ReserveStock` đọc sản phẩm, kiểm tra đủ hàng rồi trừ `AvailableQuantity`, cộng `ReservedQuantity` và ghi `StockReservations` trong **một transaction**. Thiếu bất kỳ sản phẩm nào thì không giữ dòng nào.
 - **Optimistic concurrency**: lệnh `UPDATE` kèm điều kiện `xmin` như lúc đọc. Nếu đơn khác đã sửa cùng sản phẩm, EF Core báo `DbUpdateConcurrencyException`; service đọc lại số liệu mới và thử lại (tối đa 10 lần, chờ ngắn ngẫu nhiên). Ràng buộc `CHECK (AvailableQuantity >= 0)` là lớp bảo vệ cuối.
 - **Idempotent theo `order_id`**: nếu đơn đã có dòng giữ hàng thì trả lại kết quả cũ, không trừ kho lần hai (Order Service có thể gọi lại an toàn khi retry). Chỉ mục duy nhất (`OrderId`, `ProductId`) chặn trường hợp hai yêu cầu trùng chạy song song.
-- `ReleaseStock` hoàn trả các dòng đang `Reserved` của đơn về kho và chuyển sang `Released`; gọi lại không cộng thêm. Đơn đã hoàn trả thì `ReserveStock` lại với cùng `order_id` trả lỗi `FailedPrecondition`.
-- Order Service gọi `ReleaseStock` để **bù trừ** khi đã giữ hàng nhưng không hoàn tất được đơn (lưu Order DB lỗi, hoặc hết thời gian chờ phản hồi `ReserveStock`).
+- `ReleaseStock` hoàn trả các dòng đang `Reserved` của đơn về kho và chuyển sang `Released`; gọi lại không cộng thêm, kể cả khi hai lời gọi trùng chạy song song (khoá các dòng giữ hàng của đơn bằng `SELECT ... FOR UPDATE`). Đơn đã hoàn trả thì `ReserveStock` lại với cùng `order_id` trả lỗi `FailedPrecondition`.
+- Order Service gọi `ReleaseStock` để **bù trừ** khi có thể đã giữ hàng nhưng không hoàn tất được đơn: hết số lần thử, hoặc lưu Order DB lỗi và đọc lại thấy đơn chưa `Confirmed`. Không đọc lại được thì không hoàn trả, worker xử lý lại đơn sau.
 
 ## Khả năng chịu lỗi
 
 | Cơ chế | Cách làm | Cấu hình |
 |---|---|---|
 | Timeout/deadline | Mỗi lời gọi gRPC từ Order sang Inventory có deadline; Inventory treo thì trả `DeadlineExceeded`, không giữ request HTTP mãi | `Services__InventoryTimeoutSeconds` (5) |
-| Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ tăng dần (0,3s → 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4, tối thiểu 2) |
+| Retry gRPC | Service config của kênh gRPC tự gọi lại khi `Unavailable`/`Aborted`, thời gian chờ ngẫu nhiên với mức trần tăng dần (0,3s, gấp đôi mỗi lần, tối đa 2s). An toàn vì `ReserveStock`/`ReleaseStock` idempotent | `Services__InventoryMaxAttempts` (4, tối thiểu 2) |
 | Đơn `Failed` + tự thử lại | Hết retry mà Inventory vẫn lỗi (mọi mã lỗi gRPC trừ `InvalidArgument`/`FailedPrecondition`, kể cả `Unknown`/`Internal` khi Inventory mất kết nối Inventory DB): đơn chuyển `Failed`, ghi `nextRetryAt`. `OrderRecoveryWorker` (BackgroundService) định kỳ gọi lại `ReserveStock` với cùng `order_id`, giãn cách tăng dần | `OrderProcessing__MaxAttempts` (5), `OrderProcessing__RetryDelaySeconds` (10), `OrderProcessing__MaxRetryDelaySeconds` (60), `OrderProcessing__RecoveryIntervalSeconds` (10) |
 | Dừng có kiểm soát | Hết số lần thử: gọi `ReleaseStock` hoàn trả phần hàng có thể đã giữ (trường hợp timeout sau khi Inventory đã giữ), đơn dừng ở `Failed` với `nextRetryAt = null`. Nếu lúc đó Inventory vẫn dừng thì đơn chờ `MaxRetryDelaySeconds` rồi worker gọi `ReleaseStock` lại | `OrderProcessing__MaxRetryDelaySeconds` (60) |
 | Đơn bỏ dở | Đơn `Pending` quá 60 giây (Order Service dừng giữa chừng) được worker xử lý lại; mỗi lần quét tối đa `RecoveryBatchSize` đơn | `OrderProcessing__StalePendingSeconds` (60), `OrderProcessing__RecoveryBatchSize` (20) |
@@ -464,6 +466,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 ├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, health-test, logging-test, demo
 ├── docs/
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
+│   ├── KIEN-TRUC.md                # Kiến trúc: sơ đồ thành phần, sơ đồ tuần tự, quyết định thiết kế
 │   └── DEMO.md                     # Kịch bản demo
 ├── docker-compose.yml
 └── InventorySystem.slnx
@@ -471,4 +474,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Đã xong structured logging: log JSON tuỳ chọn (`LOG_FORMAT=json`), trường `OrderId`, `CorrelationId` nhất quán ở hai service, hướng dẫn lọc log theo đơn bằng `jq` (kiểm thử xUnit và `scripts/logging-test.sh`). Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Đã xong structured logging: log JSON tuỳ chọn (`LOG_FORMAT=json`), trường `OrderId`, `CorrelationId` nhất quán ở hai service, hướng dẫn lọc log theo đơn bằng `jq` (kiểm thử xUnit và `scripts/logging-test.sh`). Đã xong tài liệu kiến trúc [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md): sơ đồ Mermaid, quyết định thiết kế, giới hạn đã biết. Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
