@@ -21,6 +21,10 @@ Báo cáo tóm tắt những gì đã làm và vì sao làm như vậy. Chi ti�
 6. [Thiết kế API](#6-thiết-kế-api)
 7. [Xử lý đồng thời](#7-xử-lý-đồng-thời)
 8. [Khả năng chịu lỗi](#8-khả-năng-chịu-lỗi)
+9. [Kiểm thử](#9-kiểm-thử)
+10. [Hướng dẫn chạy](#10-hướng-dẫn-chạy)
+11. [Hạn chế và hướng phát triển](#11-hạn-chế-và-hướng-phát-triển)
+12. [Kết luận](#12-kết-luận)
 
 ## 1. Giới thiệu đề tài
 
@@ -384,3 +388,130 @@ Sơ đồ tuần tự các tình huống sự cố: [KIEN-TRUC.md mục 5](KIEN-
 
 - **Correlation ID**: header `X-Correlation-ID` → interceptor của gRPC client thêm metadata `x-correlation-id` → middleware của Inventory đưa vào logging scope. Log của hai tiến trình cho một request ghép lại được bằng một mã; `OrderId` nối các lần xử lý lại của cùng một đơn.
 - **Structured logging**: log viết bằng message template, mỗi tham số (`OrderId`, `Status`, `ElapsedMs`, `NextRetryAt`...) là một trường. Mặc định một dòng chữ dễ đọc; đặt `LOG_FORMAT=json` thì mỗi dòng là một đối tượng JSON, lọc theo đơn bằng `jq`.
+
+## 9. Kiểm thử
+
+### Chiến lược
+
+Kiểm thử chia hai tầng, cả hai chạy tự động trên GitHub Actions mỗi lần đẩy lên `main` và mỗi pull request, hai job chạy song song (`.github/workflows/build.yml`):
+
+| Tầng | Công cụ | Kiểm tra được | Không kiểm tra được |
+|---|---|---|---|
+| Kiểm thử tự động xUnit (job `dotnet`) | xUnit, `WebApplicationFactory`, EF Core InMemory, gRPC client giả | Từng nhánh xử lý: phân loại mã lỗi gRPC, giãn cách thử lại, hoàn trả khi lưu đơn lỗi, mã HTTP, kiểm tra dữ liệu, Correlation ID, log JSON, health check. Chạy nhanh, không cần Docker | Hành vi riêng của PostgreSQL: `xmin`, ràng buộc `CHECK`, độ dài cột, giữ hàng đồng thời |
+| Script trên hệ thống thật (job `docker`) | Docker Compose, bash, `curl`, `jq`, `grpcurl`, Client | Toàn bộ luồng qua bốn container: đồng thời thật, dừng/bật lại container, Client và mã thoát | Các nhánh hiếm khó tạo ra từ bên ngoài (đã có xUnit lo) |
+
+Job `dotnet` còn kiểm tra migration khớp model của cả hai CSDL. Job `docker` đặt `ORDER_RETRY_DELAY_SECONDS=3` và `ORDER_RECOVERY_INTERVAL_SECONDS=2` để các bài kiểm thử sự cố không phải chờ lâu.
+
+### Kết quả
+
+Số liệu dưới đây lấy từ log của lần chạy CI [#50087081921](https://github.com/NSNDHaiDang25/quan-ly-ton-kho-da-dich-vu/actions/runs/50087081921) trên commit `3a5957f` (17/12/2026, 22:20 giờ Việt Nam): cả hai job **thành công**, job `dotnet` hết 52 giây, job `docker` hết 4 phút 56 giây. Mỗi lần đẩy lên `main` sau đó CI chạy lại toàn bộ, kết quả mới nhất xem ở tab Actions của repo.
+
+**Kiểm thử tự động xUnit: 119/119 đạt** (31 ở `InventoryService.Tests` trong 5,4 giây, 88 ở `OrderService.Tests` trong 6,8 giây).
+
+| Lớp kiểm thử | Số ca | Nội dung |
+|---|---|---|
+| `StockRequestValidatorTests` | 14 | Gộp dòng trùng sản phẩm, mã trống, số lượng ≤ 0, danh sách rỗng, tổng vượt giới hạn `int`, `order_id` trống/quá 64 ký tự → `InvalidArgument` |
+| `CorrelationIdMiddlewareTests` (Inventory) | 13 | Quy tắc nhận mã từ metadata `x-correlation-id` |
+| `InventoryDbHealthCheckTests` | 4 | Mất Inventory DB, Inventory DB treo → `Unhealthy` trong thời gian giới hạn; cấu hình timeout sai bị từ chối |
+| `OrderProcessorTests` | 26 | `Confirmed`, `Rejected`, `InvalidArgument` → `Rejected`; `Unavailable`/`DeadlineExceeded`/`Aborted`/`Unknown`/`Internal` → `Failed` có hẹn lại; `FailedPrecondition` → `Failed` không hẹn lại; giãn cách tăng dần có trần; hết lượt → `ReleaseStock`; rút gọn lý do ≤ 1000 ký tự; lưu đơn lỗi sau khi giữ hàng → đọc lại rồi mới quyết định hoàn trả; xung đột `xmin` → không hoàn trả |
+| `OrderEndpointsTests` | 31 | `400` kèm tên trường (gồm dòng hàng `null`), JSON sai → `400`, không phải JSON → `415`; `201`/`409`/`503` theo trạng thái đơn (`Unknown`/`Internal` cũng `503`, không `500`); `404`; `GET /products` → `503` khi Inventory lỗi |
+| `CorrelationIdTests` | 17 | Trả lại mã client gửi, sinh mã mới khi thiếu/không hợp lệ, có ở cả `400`/`404`/`500`; interceptor gRPC thêm metadata, không ghi đè mã đã đặt |
+| `HealthEndpointsTests` | 10 | `ready`: `Healthy`; Inventory lỗi/treo/`NOT_SERVING` → `200 Degraded`; mất Order DB → `503 Unhealthy`; `live` luôn `200`; `/health` giữ dạng cũ |
+| `JsonLoggingTests` | 4 | Mọi dòng log xử lý đơn có `OrderId`, `CorrelationId`; `NextRetryAt` khi `Failed`; thời gian UTC; log có exception vẫn một dòng JSON |
+
+**Script trên hệ thống thật: 11/11 đạt.**
+
+| Bước CI | Kiểm tra | Kết quả thật trong log | Thời gian |
+|---|---|---|---|
+| `smoke-test.sh` | Xem sản phẩm, tạo đơn, tra cứu, các mã lỗi | `201 Confirmed`; `409` với lý do `Không đủ hàng: P004 (đặt 1, còn 0)`; `400` (cả dòng hàng `null`); 50 mã không tồn tại → `409`, lý do rút gọn còn 10 sản phẩm "và 40 sản phẩm khác"; `404` | 4 giây |
+| `correlation-test.sh` | Correlation ID xuyên suốt | Response trả lại đúng mã; log `order-service` và `inventory-service` cùng có `CorrelationId:<mã>` và `OrderId:<mã đơn>`; thiếu/sai mã → mã mới 32 ký tự hex | < 1 giây |
+| `grpc-test.sh` | Gọi thẳng gRPC bằng `grpcurl` | `ReserveStock` lần 2 → `Đơn đã được giữ hàng trước đó.`, không trừ thêm; `ReleaseStock` lần 2 → không cộng thêm; giữ lại sau hoàn trả → `FailedPrecondition`; dữ liệu sai → `InvalidArgument`; 10 `ReserveStock` song song cùng `order_id` → chỉ trừ kho một lần; 10 `ReleaseStock` song song → chỉ cộng một lần | 1 giây |
+| `concurrency-test.sh` | 30 đơn cùng lúc, mỗi đơn 1 `P006` (còn 8) | **8 `Confirmed` (201), 22 `Rejected` (409), 0 mã khác**; `P006` từ "còn 8, đang giữ 0" thành "còn 0, đang giữ 8" | 1 giây |
+| `fault-test.sh` | Dừng `inventory-service`, rồi dừng `inventory-db` | Cả hai lần: `GET /products` → `503`, `POST /orders` → `503`, đơn `Failed` (`Unavailable` rồi `Unknown`), bật lại → worker xử lý thành `Confirmed` ở lần thử 2; log Inventory có lời gọi của worker mang `CorrelationId:worker-...` | 13 giây |
+| `retry-exhausted-test.sh` | `ORDER_MAX_ATTEMPTS=2`, Inventory dừng đến hết lượt | Đơn hết lượt, chờ hoàn trả; mô phỏng hàng đã bị giữ (2 `P003`) → worker gọi `ReleaseStock`, đơn dừng ở `Failed`, `nextRetryAt = null`, tồn kho về như cũ; giữ lại → `FailedPrecondition`; các chu kỳ sau không xử lý lại đơn | 40 giây |
+| `client-test.sh` | Menu tương tác của Client | Bảng tồn kho; đơn `Confirmed`, `Rejected`; `400` liệt kê từng trường; `404`; mã đơn sai định dạng; Inventory dừng → thông báo `503` rồi đơn tự `Confirmed`; sai địa chỉ → lỗi kết nối | 13 giây |
+| `cli-test.sh` | Client chế độ dòng lệnh | Mã thoát đúng từng trường hợp: `0` thành công, `2` sai cú pháp/`ORDER_API_URL` sai, `3` không kết nối được, `4` `400`, `5` `404`, `6` `409`, `7` `503` | 13 giây |
+| `health-test.sh` | Lần lượt dừng Inventory, Inventory DB, Order DB, treo Order DB | Mất Inventory → Order `200 Degraded`; mất Inventory DB → Inventory `503`, container `unhealthy`; mất hoặc treo Order DB → Order `503` trong thời gian giới hạn; `live` luôn `200`; bật lại → `Healthy` | 1 phút 19 giây |
+| `logging-test.sh` | `LOG_FORMAT=json` cho hai service | Lọc log theo trường `OrderId` lấy được log của đơn ở cả hai service, cùng `CorrelationId`; mọi dòng là JSON hợp lệ, thời gian UTC, chữ tiếng Việt giữ nguyên | 26 giây |
+| `demo.sh --reset` | Các tình huống trong [DEMO.md](DEMO.md) trên dữ liệu mẫu | Đặt hàng: `P001` 50 → 48, `P002` 120 → 119; thiếu hàng: `P003` vẫn 15; 20 đơn đồng thời: **8 `Confirmed`, 12 `Rejected`**, `P006` còn 0; dừng Inventory: đơn `Failed` → `Confirmed`, `P005` 30 → 29 (chỉ trừ một lần) | 26 giây |
+
+### Nhận xét
+
+- Tính chất quan trọng nhất, **không bán quá số hàng**, được kiểm chứng ở cả ba nơi: `concurrency-test.sh` (30 đơn), `demo.sh` (20 đơn qua Client) và `grpc-test.sh` (10 lời gọi trùng `order_id`). Số đơn `Confirmed` luôn bằng đúng số hàng bị trừ.
+- Các script kiểm tra cả **tồn kho sau cùng** (số còn và số đang giữ, đọc qua `GET /products` hoặc `GetProducts`), không chỉ mã HTTP, nên phát hiện được hàng bị trừ hai lần hay bị giữ mà không có đơn tương ứng.
+- Quá trình làm, review code và kiểm thử đã phát hiện và sửa nhiều lỗi khó thấy bằng tay, mỗi lỗi kèm ca kiểm thử để không tái diễn: Inventory mất CSDL làm Order trả `500` thay vì `503`; lý do quá dài làm lệnh lưu đơn lỗi; hoàn trả nhầm hàng của đơn bên kia đã lưu `Confirmed` khi xung đột `xmin`; hai `ReleaseStock` trùng chạy song song cộng kho hai lần; `ReserveStock` trùng chạy song song báo thiếu hàng sai.
+
+## 10. Hướng dẫn chạy
+
+Yêu cầu: Docker Engine + Compose v2 (hoặc Docker Desktop). Chạy Client và các script có dùng Client cần thêm .NET SDK 10; script cần `curl`, `jq` (và `grpcurl` cho `grpc-test.sh`).
+
+```bash
+git clone https://github.com/NSNDHaiDang25/quan-ly-ton-kho-da-dich-vu.git
+cd quan-ly-ton-kho-da-dich-vu
+cp .env.example .env              # tuỳ chọn: đổi cổng, mật khẩu, tham số thử lại, dạng log
+docker compose up -d --build
+docker compose ps                 # chờ cả bốn container (healthy)
+
+dotnet run --project src/Client                                            # menu tương tác
+dotnet run --project src/Client -- products                                # một lệnh rồi thoát
+dotnet run --project src/Client -- order create --customer "Nguyễn Văn A" --item P001:2
+```
+
+Kiểm thử:
+
+```bash
+dotnet test InventorySystem.slnx                 # xUnit, không cần Docker
+./scripts/smoke-test.sh http://localhost:5020    # các script khác: xem README
+ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 ./scripts/demo.sh --reset   # chạy kịch bản demo
+```
+
+Xoá dữ liệu, seed lại: `docker compose down -v` rồi `docker compose up -d --build`. Toàn bộ khoá cấu hình, lệnh của từng script và cách lọc log: [README](../README.md).
+
+## 11. Hạn chế và hướng phát triển
+
+### Hạn chế
+
+| Hạn chế | Ảnh hưởng |
+|---|---|
+| Chỉ chạy một bản Order Service | Nhiều bản thì các worker có thể cùng lấy một đơn; đa số trường hợp vẫn đúng nhờ idempotent và `xmin`, nhưng ở lượt thử cuối một bản có thể hoàn trả hàng trong lúc bản kia vừa lưu `Confirmed` |
+| `POST /orders` không idempotent | Client gửi lại cùng một yêu cầu (ví dụ sau khi mất kết nối) tạo ra hai đơn |
+| Đơn `Confirmed` giữ hàng vô thời hạn | Chưa có huỷ đơn, xuất kho, hay tự nhả hàng sau một thời gian |
+| `ReleaseStock` không chặn trước lần giữ hàng đến muộn | Nếu đơn chưa có dòng giữ nào, một `ReserveStock` cũ còn đang chạy ở Inventory vẫn có thể ghi xong sau khi đơn đã dừng (rất hiếm vì lời gọi bị huỷ khi hết deadline) |
+| Chưa có bảo mật | Order API không xác thực, gRPC giữa hai service không dùng TLS, mật khẩu CSDL mặc định nằm trong `.env.example` |
+| Kiểm thử xUnit dùng EF Core InMemory | Hành vi riêng của PostgreSQL chỉ được kiểm tra bằng script trên Docker Compose |
+| Chưa đo hiệu năng | Mới kiểm thử đúng/sai với vài chục đơn đồng thời, chưa đo thông lượng hay độ trễ khi tải lớn |
+
+### Hướng phát triển
+
+- **Nhận việc độc quyền cho worker** bằng `SELECT ... FOR UPDATE SKIP LOCKED` để chạy được nhiều bản Order Service sau một bộ cân bằng tải.
+- **Header `Idempotency-Key` cho `POST /orders`**: lưu khoá cùng đơn, gửi lại cùng khoá thì trả đơn cũ.
+- **Vòng đời đơn đầy đủ**: API huỷ đơn (gọi `ReleaseStock`), xuất kho khi giao hàng, giữ hàng có hạn và tự nhả khi hết hạn.
+- **Ghi dấu "đã huỷ" ở Inventory** ngay cả khi đơn chưa giữ gì, để `ReserveStock` đến muộn bị từ chối.
+- **Outbox và message broker** (RabbitMQ/Kafka) khi có thêm service cần biết về đơn (thanh toán, giao hàng), thay cho gọi đồng bộ.
+- **Bảo mật**: xác thực JWT ở Order API, mTLS giữa hai service, mật khẩu lấy từ secret thay vì file `.env`.
+- **Quan sát**: OpenTelemetry cho trace phân tán và metrics (số đơn theo trạng thái, độ trễ `ReserveStock`), xem bằng Jaeger/Prometheus/Grafana.
+- **Kiểm thử**: Testcontainers để chạy kiểm thử tích hợp với PostgreSQL thật trong `dotnet test`; kiểm thử tải bằng k6.
+- **Giao diện web** cho người bán xem tồn kho và đơn.
+
+## 12. Kết luận
+
+Hệ thống đáp ứng đủ yêu cầu của đề tài: hai service tách biệt với CSDL riêng, giao tiếp bằng gRPC, REST API cho client, Console Client dùng được cho cả người lẫn script, chạy bằng một lệnh Docker Compose và được kiểm thử tự động trên CI ở cả mức đơn vị lẫn hệ thống thật.
+
+Phần khó nhất của đề tài không nằm ở việc viết API mà ở những gì xảy ra **giữa** hai service: nhiều đơn tranh nhau một sản phẩm, lời gọi hết hạn mà không biết bên kia đã làm hay chưa, service dừng giữa chừng. Qua đề tài, em rút ra:
+
+- Trong hệ thống phân tán phải coi mỗi lời gọi mạng là có thể thất bại hoặc có kết quả không rõ; **idempotent** là điều kiện để thử lại an toàn, và mọi cơ chế chịu lỗi khác đều dựa vào nó.
+- Không có transaction chung giữa hai CSDL thì phải thiết kế **thao tác bù trừ** và chấp nhận nhất quán cuối cùng, đồng thời ghi rõ hệ thống làm gì trong từng trạng thái trung gian.
+- **Ràng buộc trong CSDL** (chỉ mục duy nhất, `CHECK`, concurrency token) là lớp bảo vệ đáng tin hơn kiểm tra trong code khi có đồng thời.
+- Lỗi đồng thời và lỗi khi có sự cố hầu như không lộ ra khi thử bằng tay; chỉ **kiểm thử tự động có tạo đồng thời và sự cố thật** (dừng container, gửi nhiều request cùng lúc) mới phát hiện được.
+
+## Phụ lục: mã nguồn
+
+| Thư mục | Nội dung | Số dòng C#/bash (không tính migration) |
+|---|---|---|
+| `src/OrderService` | Order API, `OrderProcessor`, `OrderRecoveryWorker`, gRPC client, Correlation ID, health check, log JSON | khoảng 1300 |
+| `src/InventoryService` | gRPC server, giữ/hoàn trả hàng, health check | khoảng 830 |
+| `src/Client` | Console Client: menu, chế độ dòng lệnh, hiển thị bảng | khoảng 1000 |
+| `tests/` | Hai project xUnit và các lớp giả (`Fakes/`) | khoảng 1700 |
+| `scripts/` | 10 script kiểm thử và `demo.sh` | khoảng 1300 |
+| `protos/inventory.proto` | Hợp đồng gRPC | - |
+| `docs/` | Báo cáo, kiến trúc, kịch bản demo, kế hoạch theo tuần | - |
