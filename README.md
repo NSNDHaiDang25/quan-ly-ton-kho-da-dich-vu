@@ -15,6 +15,8 @@ Client (Console) --REST--> Order API ─┐
 
 Sơ đồ thành phần, sơ đồ tuần tự (tạo đơn, đơn đồng thời, sự cố Inventory) và lý do của từng quyết định thiết kế: [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md).
 
+Báo cáo bài tập lớn (yêu cầu, thiết kế CSDL, API REST và gRPC, xử lý đồng thời, chịu lỗi, kết quả kiểm thử trên CI, hạn chế và hướng phát triển): [docs/BAO-CAO.md](docs/BAO-CAO.md).
+
 | Thành phần | Công nghệ | Cổng (máy host) |
 |---|---|---|
 | `src/OrderService` | ASP.NET Core Minimal API (.NET 10), gRPC client | 5020 (REST) |
@@ -465,6 +467,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   └── OrderService.Tests/         # xUnit: OrderProcessor, Order API (WebApplicationFactory), Correlation ID, health check, log JSON, Fakes/
 ├── scripts/                        # smoke-test, correlation-test, concurrency-test, grpc-test, fault-test, retry-exhausted-test, client-test, cli-test, health-test, logging-test, demo
 ├── docs/
+│   ├── BAO-CAO.md                  # Báo cáo bài tập lớn
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
 │   ├── KIEN-TRUC.md                # Kiến trúc: sơ đồ thành phần, sơ đồ tuần tự, quyết định thiết kế
 │   └── DEMO.md                     # Kịch bản demo
@@ -474,4 +477,4 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 
 ## Tiến độ
 
-Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Đã xong structured logging: log JSON tuỳ chọn (`LOG_FORMAT=json`), trường `OrderId`, `CorrelationId` nhất quán ở hai service, hướng dẫn lọc log theo đơn bằng `jq` (kiểm thử xUnit và `scripts/logging-test.sh`). Đã xong tài liệu kiến trúc [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md): sơ đồ Mermaid, quyết định thiết kế, giới hạn đã biết. Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
+Xem [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md). Hiện tại: **Tuần 7** - mở rộng (Correlation ID, health check, structured logging), báo cáo và sơ đồ kiến trúc. Đã xong Correlation ID: header `X-Correlation-ID` ở Order API, truyền sang Inventory qua gRPC metadata, có trong log hai service, worker sinh mã riêng (kiểm thử xUnit và `scripts/correlation-test.sh` trong CI). Đã xong health check: `/health/live`, `/health/ready` ở hai service, health check chuẩn của gRPC ở Inventory, `healthcheck` trong Docker Compose và thứ tự khởi động theo `service_healthy` (kiểm thử xUnit và `scripts/health-test.sh`). Đã xong structured logging: log JSON tuỳ chọn (`LOG_FORMAT=json`), trường `OrderId`, `CorrelationId` nhất quán ở hai service, hướng dẫn lọc log theo đơn bằng `jq` (kiểm thử xUnit và `scripts/logging-test.sh`). Đã xong tài liệu kiến trúc [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md): sơ đồ Mermaid, quyết định thiết kế, giới hạn đã biết. Đã xong báo cáo [docs/BAO-CAO.md](docs/BAO-CAO.md): yêu cầu, thiết kế CSDL và API, xử lý đồng thời, chịu lỗi, kết quả kiểm thử thật từ CI (119 ca xUnit, 11 script trên Docker Compose), hạn chế và hướng phát triển. Tuần 6 đã xong: Client xem tồn kho dạng bảng, hiển thị đơn dễ đọc, thông báo lỗi rõ ràng (`400/404/409/503`, mất kết nối); chế độ dòng lệnh không tương tác với mã thoát theo kết quả; kịch bản demo ([docs/DEMO.md](docs/DEMO.md), `scripts/demo.sh`); kiểm thử tự động xUnit (`tests/`) cùng các script kiểm thử Client, dòng lệnh, demo chạy trong CI.
