@@ -5,17 +5,54 @@ Sinh viên: **Chu Hải Đăng** - MSSV: dtc245200879 - Lớp K23.K1.D2.2627.CNT
 
 Hệ thống gồm **Order Service** và **Inventory Service** tách biệt, mỗi service có cơ sở dữ liệu riêng. Khi tạo đơn hàng, Order Service gọi Inventory Service qua **gRPC** để kiểm tra và giữ số lượng hàng.
 
+Chạy nhanh (cần Docker): `docker compose up -d --build --wait` (chờ bốn container `healthy`), rồi `curl http://localhost:5020/products`. Chi tiết ở mục [Chạy hệ thống](#chạy-hệ-thống).
+
+## Mục lục
+
+- [Kiến trúc](#kiến-trúc): sơ đồ, tài liệu, [API](#api)
+- [Chạy hệ thống](#chạy-hệ-thống): [Docker Compose](#bằng-docker-compose), [Console Client](#console-client), [Client chế độ dòng lệnh](#client-chế-độ-dòng-lệnh), [Kịch bản demo](#kịch-bản-demo), [Chạy bằng .NET SDK](#chạy-trực-tiếp-bằng-net-sdk-để-debug)
+- [Kiểm thử](#kiểm-thử): [xUnit](#kiểm-thử-tự-động-xunit), [Script kiểm thử trên Docker Compose](#script-kiểm-thử-trên-docker-compose)
+- [Cơ sở dữ liệu Inventory](#cơ-sở-dữ-liệu-inventory-ef-core): [Giữ hàng khi nhiều đơn đồng thời](#giữ-hàng-khi-nhiều-đơn-đồng-thời)
+- [Khả năng chịu lỗi](#khả-năng-chịu-lỗi): [Correlation ID](#correlation-id), [Structured logging](#structured-logging), [Health check](#health-check)
+- [Cơ sở dữ liệu Order](#cơ-sở-dữ-liệu-order-ef-core)
+- [Cấu hình](#cấu-hình)
+- [Cấu trúc thư mục](#cấu-trúc-thư-mục)
+- [Tiến độ](#tiến-độ)
+
 ## Kiến trúc
 
-```
-Client (Console) --REST--> Order API ─┐
-                                      │  Order Service ──gRPC──> Inventory Service ──> Inventory DB (PostgreSQL)
-                                      └──────> Order DB (PostgreSQL)
+```mermaid
+flowchart LR
+    client["Console Client<br/>chạy trên máy host"]
+
+    subgraph compose["Docker Compose - mạng backend"]
+        order["Order Service<br/>REST Minimal API, cổng 5020<br/>OrderRecoveryWorker"]
+        inventory["Inventory Service<br/>gRPC server, cổng 5011<br/>health HTTP/1, cổng 5010"]
+        orderDb[("Order DB<br/>PostgreSQL 17, cổng 5434")]
+        inventoryDb[("Inventory DB<br/>PostgreSQL 17, cổng 5433")]
+    end
+
+    client -->|"REST/JSON<br/>X-Correlation-ID"| order
+    order -->|"gRPC: GetProducts, ReserveStock, ReleaseStock<br/>deadline, retry, x-correlation-id"| inventory
+    order --> orderDb
+    inventory --> inventoryDb
 ```
 
-Sơ đồ thành phần, sơ đồ tuần tự (tạo đơn, đơn đồng thời, sự cố Inventory) và lý do của từng quyết định thiết kế: [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md).
+Cổng ghi trên sơ đồ là cổng trên máy host (mặc định, đổi trong `.env`). Order Service không đọc Inventory DB; mọi thay đổi tồn kho đi qua gRPC.
 
-Báo cáo bài tập lớn (yêu cầu, thiết kế CSDL, API REST và gRPC, xử lý đồng thời, chịu lỗi, kết quả kiểm thử trên CI, hạn chế và hướng phát triển): [docs/BAO-CAO.md](docs/BAO-CAO.md).
+Tài liệu chi tiết:
+
+| Tài liệu | Nội dung |
+|---|---|
+| [docs/KIEN-TRUC.md](docs/KIEN-TRUC.md) | Sơ đồ Mermaid và lý do của từng quyết định thiết kế |
+| ↳ [Sơ đồ thành phần](docs/KIEN-TRUC.md#1-sơ-đồ-thành-phần), [Triển khai bằng Docker Compose](docs/KIEN-TRUC.md#triển-khai-bằng-docker-compose) | Trách nhiệm từng thành phần, cổng, thứ tự khởi động |
+| ↳ [Dữ liệu và trạng thái đơn](docs/KIEN-TRUC.md#2-dữ-liệu-và-trạng-thái-đơn) | Sơ đồ ER của hai CSDL, sơ đồ chuyển trạng thái đơn |
+| ↳ [Luồng tạo đơn](docs/KIEN-TRUC.md#3-luồng-tạo-đơn), [Nhiều đơn đồng thời](docs/KIEN-TRUC.md#4-nhiều-đơn-đồng-thời) | Sơ đồ tuần tự tạo đơn và giữ hàng với optimistic concurrency |
+| ↳ [Sự cố Inventory](docs/KIEN-TRUC.md#5-sự-cố-inventory) | Sơ đồ tuần tự khi Inventory dừng rồi chạy lại, khi Inventory trả lời quá chậm; bảng tổng hợp sự cố |
+| ↳ [Quyết định thiết kế](docs/KIEN-TRUC.md#6-quyết-định-thiết-kế), [Giới hạn đã biết](docs/KIEN-TRUC.md#7-giới-hạn-đã-biết) | DB riêng mỗi service, idempotent, optimistic concurrency, deadline/retry, worker |
+| [docs/BAO-CAO.md](docs/BAO-CAO.md) | Báo cáo bài tập lớn: yêu cầu, thiết kế CSDL, API REST và gRPC, xử lý đồng thời, chịu lỗi, [kết quả kiểm thử trên CI](docs/BAO-CAO.md#9-kiểm-thử), hạn chế và hướng phát triển |
+| [docs/DEMO.md](docs/DEMO.md) | Kịch bản trình bày từng tình huống, lệnh Client và kết quả mong đợi |
+| [docs/KE-HOACH-THEO-TUAN.md](docs/KE-HOACH-THEO-TUAN.md) | Tiến độ theo tuần |
 
 | Thành phần | Công nghệ | Cổng (máy host) |
 |---|---|---|
@@ -186,6 +223,10 @@ dotnet run --project src/OrderService       # http://localhost:5020
 dotnet run --project src/Client
 ```
 
+## Kiểm thử
+
+Hai lớp kiểm thử, cả hai chạy trong GitHub Actions (`.github/workflows/build.yml`) mỗi lần đẩy lên `main`: kiểm thử xUnit ở job `dotnet` (không cần CSDL), các script dưới đây ở job `docker` trên hệ thống thật dựng bằng Docker Compose. Kết quả thật của một lần chạy CI: [docs/BAO-CAO.md - Kiểm thử](docs/BAO-CAO.md#9-kiểm-thử).
+
 ### Kiểm thử tự động (xUnit)
 
 Không cần Docker hay PostgreSQL; CI chạy ở job `dotnet` ngay sau bước build:
@@ -204,6 +245,37 @@ dotnet test InventorySystem.slnx
 | `tests/OrderService.Tests` – `HealthEndpointsTests` | `/health/ready`: `200 Healthy`; Inventory lỗi, không phản hồi hoặc báo `NOT_SERVING` → `200 Degraded`; mất Order DB → `503 Unhealthy`. `/health/live` luôn `200`, không gọi phụ thuộc; `/health` giữ dạng JSON cũ |
 
 Inventory giả (`tests/OrderService.Tests/Fakes/FakeInventoryGrpcClient.cs`) ghi đè các phương thức ảo của gRPC client sinh từ `inventory.proto`, nên lớp bọc `InventoryClient` thật vẫn được dùng. Những gì InMemory không mô phỏng (độ dài cột, ràng buộc `CHECK`, `xmin`, giữ hàng đồng thời trong Inventory DB) do các script kiểm thử bằng Docker Compose bên dưới đảm nhận.
+
+### Script kiểm thử trên Docker Compose
+
+Chạy tại thư mục gốc repo khi hệ thống đang chạy bằng `docker compose up -d --build`. Mỗi script in từng bước, sai khác so với mong đợi thì dừng với mã thoát khác `0`. Mọi tham số đều có giá trị mặc định (địa chỉ dùng các cổng ở `.env.example`), nên chỉ cần truyền địa chỉ khi đã đổi cổng.
+
+| Script | Kiểm tra | Tham số (mặc định) | Cần thêm | Ảnh hưởng tới hệ thống |
+|---|---|---|---|---|
+| `smoke-test.sh` | Xem sản phẩm, tạo đơn, tra cứu đơn, mã `400/404/409` | `[ORDER_API_URL]` (`http://localhost:5020`) | - | Tạo đơn; nên chạy trên dữ liệu mới |
+| `correlation-test.sh` | Header `X-Correlation-ID`, mã được truyền sang Inventory, có trong log hai service | `[ORDER_API_URL]` | - | Tạo đơn |
+| `grpc-test.sh` | Gọi thẳng gRPC: `ReserveStock` idempotent, `ReleaseStock`, lời gọi trùng chạy song song | `[INVENTORY_GRPC_ADDR]` (`localhost:5011`) | `grpcurl` | Giữ rồi hoàn trả hàng, tồn kho về như cũ |
+| `concurrency-test.sh` | Nhiều đơn cùng lúc cho một sản phẩm: số đơn `Confirmed` bằng số hàng bị trừ, tồn kho không âm | `[ORDER_API_URL] [PRODUCT_ID] [SO_DON]` (`P006`, `30`) | `xargs` | Trừ tồn kho của sản phẩm (mặc định dùng hết 8 `P006`) |
+| `fault-test.sh` | Dừng `inventory-service` rồi `inventory-db`: đơn `Failed` (`503`), worker tự thử lại thành `Confirmed` | `[ORDER_API_URL]` | - | Tạo 2 đơn (`P002`), dừng rồi bật lại container |
+| `retry-exhausted-test.sh` | Hết lượt thử: đơn dừng ở `Failed`, worker gọi `ReleaseStock` hoàn trả hàng | `[ORDER_API_URL] [INVENTORY_GRPC_ADDR]` | `grpcurl` | Tạo 1 đơn (`P003`, hàng được hoàn trả); khởi động lại `order-service` (`ORDER_MAX_ATTEMPTS=2`) rồi khôi phục |
+| `client-test.sh` | Menu tương tác của Client: bảng tồn kho, thông tin đơn, thông báo lỗi `400/404/409/503`, mất kết nối | `[ORDER_API_URL]` | .NET SDK 10, `python3` | Tạo đơn, dừng rồi bật lại `inventory-service` |
+| `cli-test.sh` | Client chế độ dòng lệnh: mã thoát, stdout/stderr, `--json` | `[ORDER_API_URL]` | .NET SDK 10 | Tạo đơn, dừng rồi bật lại `inventory-service` |
+| `health-test.sh` | `/health/live`, `/health/ready`, `/health`, trạng thái `healthy`/`unhealthy` của container khi mất từng phụ thuộc | `[ORDER_API_URL] [INVENTORY_HTTP_URL]` (`http://localhost:5010`) | - | Dừng, treo rồi bật lại container; không tạo đơn |
+| `logging-test.sh` | Log JSON (`LOG_FORMAT=json`), lọc log theo `OrderId` bằng `jq` | `[ORDER_API_URL]` | - | Tạo 1 đơn (`P001`); tạo lại hai service (mất log cũ) rồi khôi phục |
+| `demo.sh` | Các tình huống trong [docs/DEMO.md](docs/DEMO.md) bằng Client chế độ dòng lệnh | `[--reset] [--pause] [ORDER_API_URL]` | .NET SDK 10 | `--reset` xoá toàn bộ dữ liệu (`docker compose down -v`) |
+
+Ngoài cột "Cần thêm", mọi script cần `jq`, `curl` (trừ `grpc-test.sh`) và `docker compose` (trừ `smoke-test.sh`, `concurrency-test.sh`, `grpc-test.sh`). Chạy toàn bộ theo đúng thứ tự của CI:
+
+```bash
+export ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2   # worker thử lại nhanh, giữ cho mọi lần docker compose up trong các script
+docker compose down -v && docker compose up -d --build
+./scripts/smoke-test.sh && ./scripts/correlation-test.sh && ./scripts/grpc-test.sh \
+  && ./scripts/concurrency-test.sh && ./scripts/fault-test.sh && ./scripts/retry-exhausted-test.sh \
+  && ./scripts/client-test.sh && ./scripts/cli-test.sh && ./scripts/health-test.sh \
+  && ./scripts/logging-test.sh && ./scripts/demo.sh --reset
+```
+
+#### Chi tiết từng script
 
 Kiểm thử nhanh toàn bộ luồng (cần `curl`, `jq`; chạy trên dữ liệu mới sau `docker compose down -v`):
 
@@ -437,7 +509,7 @@ Muốn xoá sạch dữ liệu và seed lại: `docker compose down -v` rồi `d
 
 ## Cấu hình
 
-Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appsettings.json` (giá trị mặc định khi chạy local) và biến môi trường trong `docker-compose.yml` / `.env`.
+Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appsettings.json` (giá trị mặc định khi chạy local) và biến môi trường trong `docker-compose.yml` / `.env`. `docker-compose.yml` đọc các biến ngắn gọn trong `.env` (ví dụ `ORDER_MAX_ATTEMPTS`) rồi đặt thành khoá cấu hình của service (`OrderProcessing__MaxAttempts`); [`.env.example`](.env.example) liệt kê đủ các biến đó, mỗi biến có ghi chú và giá trị mặc định. Biến đặt trên dòng lệnh (`LOG_FORMAT=json docker compose up -d`) được ưu tiên hơn `.env`.
 
 | Khoá | Ý nghĩa |
 |---|---|
@@ -471,7 +543,9 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   ├── KE-HOACH-THEO-TUAN.md       # Tiến độ theo tuần
 │   ├── KIEN-TRUC.md                # Kiến trúc: sơ đồ thành phần, sơ đồ tuần tự, quyết định thiết kế
 │   └── DEMO.md                     # Kịch bản demo
+├── .github/workflows/build.yml     # CI: job dotnet (build, xUnit, kiểm tra migration), job docker (các script kiểm thử)
 ├── docker-compose.yml
+├── .env.example                    # Biến môi trường cho docker compose (cp .env.example .env)
 └── InventorySystem.slnx
 ```
 
