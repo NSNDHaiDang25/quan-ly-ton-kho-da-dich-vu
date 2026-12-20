@@ -73,8 +73,8 @@ public static class ConsoleView
         Console.WriteLine($"Tổng: {order.Items.Count} dòng hàng, {order.Items.Sum(i => i.Quantity)} sản phẩm.");
     }
 
-    /// <summary>Dòng kết luận sau khi tạo đơn, theo mã HTTP của POST /orders (201/409/503).</summary>
-    public static void OrderOutcome(int statusCode)
+    /// <summary>Dòng kết luận sau khi tạo đơn, theo mã HTTP của POST /orders (201/409/503) và đơn vừa tạo.</summary>
+    public static void OrderOutcome(int statusCode, OrderDto order)
     {
         switch (statusCode)
         {
@@ -84,9 +84,14 @@ public static class ConsoleView
             case 409:
                 WriteLineColored("Đơn bị từ chối (HTTP 409): không đủ hàng, xem lý do ở trên. Tồn kho không thay đổi.", ConsoleColor.Red);
                 break;
-            case 503:
+            case 503 when WillRetry(order):
                 WriteLineColored("Inventory Service tạm thời không khả dụng (HTTP 503). Đơn đã được lưu ở trạng thái Failed, " +
                                  "hệ thống sẽ tự thử lại; tra cứu lại đơn sau ít phút.", ConsoleColor.Yellow);
+                break;
+            case 503:
+                // Hết lượt thử ngay lần đầu (OrderProcessing__MaxAttempts=1): đơn không được thử giữ hàng lại nữa.
+                WriteLineColored("Inventory Service tạm thời không khả dụng (HTTP 503). Đơn đã được lưu ở trạng thái Failed " +
+                                 "và không được thử lại nữa; vui lòng đặt lại đơn.", ConsoleColor.Red);
                 break;
             default:
                 Console.WriteLine($"HTTP {statusCode}");
@@ -191,10 +196,21 @@ public static class ConsoleView
         "Pending" => "Đang xử lý",
         "Confirmed" => "Đã xác nhận, hàng đã được giữ",
         "Rejected" => "Bị từ chối",
+        "Failed" when IsAwaitingRelease(order) => "Thất bại, đang chờ hoàn trả hàng đã giữ",
         "Failed" when order.NextRetryAt is not null => "Chưa xử lý được, hệ thống sẽ tự thử lại",
         "Failed" => "Thất bại, đã dừng thử lại",
         _ => order.Status,
     };
+
+    // OrderProcessor.GiveUpAsync (Order Service) thêm câu này vào lý do khi đơn đã hết lượt thử nhưng chưa hoàn trả
+    // được hàng: đơn vẫn có nextRetryAt nhưng worker chỉ thử hoàn trả hàng, đơn không thể thành Confirmed nữa.
+    private const string AwaitingReleaseMarker = "Đang chờ hoàn trả hàng đã giữ";
+
+    private static bool IsAwaitingRelease(OrderDto order)
+        => order.Reason?.Contains(AwaitingReleaseMarker, StringComparison.Ordinal) == true;
+
+    /// <summary>Đơn Failed còn được hệ thống tự thử giữ hàng lại (có lịch thử lại và chưa hết lượt thử).</summary>
+    private static bool WillRetry(OrderDto order) => order.NextRetryAt is not null && !IsAwaitingRelease(order);
 
     private static ConsoleColor StatusColor(string status) => status switch
     {

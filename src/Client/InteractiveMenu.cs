@@ -110,7 +110,7 @@ public sealed class InteractiveMenu(OrderApiClient api)
         if (result.Value is { } order)
         {
             ConsoleView.Order(order);
-            ConsoleView.OrderOutcome(result.StatusCode!.Value);
+            ConsoleView.OrderOutcome(result.StatusCode!.Value, order);
             lastOrderId = order.Id;
             Console.WriteLine($"(Dùng chức năng 4 và bấm Enter để tra cứu lại đơn {order.Id})");
             return;

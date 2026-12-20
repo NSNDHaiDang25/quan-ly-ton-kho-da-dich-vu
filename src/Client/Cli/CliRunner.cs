@@ -64,7 +64,7 @@ public sealed class CliRunner(OrderApiClient api)
         if (result.Value is { } order)
         {
             ConsoleView.Order(order);
-            ConsoleView.OrderOutcome(result.StatusCode!.Value);
+            ConsoleView.OrderOutcome(result.StatusCode!.Value, order);
             return ExitCodes.FromHttpStatus(result.StatusCode.Value);
         }
 
