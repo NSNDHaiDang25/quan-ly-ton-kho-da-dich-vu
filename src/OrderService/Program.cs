@@ -65,6 +65,10 @@ builder.Services.Configure<OrderProcessingOptions>(builder.Configuration.GetSect
 builder.Services.AddScoped<OrderProcessor>();
 builder.Services.AddHostedService<OrderRecoveryWorker>();
 builder.Services.AddProblemDetails();
+// Body JSON sai hoặc sai Content-Type: Minimal API trả thẳng 400/415 ở mọi môi trường. Mặc định ở Development
+// (docker-compose dùng Development) Minimal API ném BadHttpRequestException, lỗi này đi vào UseExceptionHandler
+// bên dưới và bị đổi thành 500.
+builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = false);
 
 var app = builder.Build();
 

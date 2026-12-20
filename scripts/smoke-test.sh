@@ -57,6 +57,17 @@ code=$(post_order '{"customerName":"Smoke test","items":[null]}')
 [ "$code" = 400 ] || fail "mong đợi 400, nhận $code"
 jq -e '.errors["items[0]"]' /tmp/smoke-body.json > /dev/null || fail "phải báo lỗi cho items[0]"
 
+echo "== POST /orders body không phải JSON hợp lệ -> 400 (không phải 500)"
+code=$(post_order '{"customerName":"Smoke test","items":')
+[ "$code" = 400 ] || fail "mong đợi 400, nhận $code"
+code=$(post_order '{"customerName":"Smoke test","items":[{"productId":"P001","quantity":"hai"}]}')
+[ "$code" = 400 ] || fail "số lượng không phải số: mong đợi 400, nhận $code"
+
+echo "== POST /orders Content-Type không phải application/json -> 415"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: text/plain' \
+  -d '{"customerName":"Smoke test","items":[{"productId":"P001","quantity":1}]}' "$API/orders")
+[ "$code" = 415 ] || fail "mong đợi 415, nhận $code"
+
 echo "== POST /orders 50 mã sản phẩm không tồn tại (mã dài 32 ký tự) -> 409, lý do được rút gọn"
 items=$(seq -f '%02g' 1 50 | jq -R '{productId: ("KHONG-TON-TAI-" + . + "-XXXXXXXXXXXXXXX"), quantity: 1}' | jq -sc .)
 code=$(post_order "{\"customerName\":\"Smoke test\",\"items\":$items}")

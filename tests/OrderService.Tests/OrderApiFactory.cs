@@ -34,8 +34,8 @@ public sealed class OrderApiFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        // Môi trường khác Development: Minimal API trả thẳng 400 khi đọc body lỗi (JSON sai), không ném
-        // BadHttpRequestException ra trang lỗi dành cho dev, giống cách Order API chạy thật trong Docker.
+        // Môi trường riêng cho kiểm thử (không phải Development). Body JSON sai trả 400 ở mọi môi trường
+        // vì Program.cs tắt RouteHandlerOptions.ThrowOnBadRequest; smoke-test.sh kiểm tra lại trên Docker (Development).
         builder.UseEnvironment("Testing");
         // Nguồn cấu hình thêm ở đây được nạp khi Program.cs gọi builder.Build(), sau appsettings.json nên ghi đè được;
         // Program.cs đọc Database:ApplyMigrationsOnStartup từ app.Configuration (sau Build) nên nhận giá trị này.
