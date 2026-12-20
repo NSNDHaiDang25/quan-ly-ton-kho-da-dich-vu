@@ -24,6 +24,9 @@ available() {
 before=$(available)
 echo "== $PRODUCT còn $before"
 
+# Script dừng giữa chừng (một bước kiểm tra lỗi) vẫn bật lại các container đã dừng cho các bước CI sau.
+trap 'docker compose start inventory-db inventory-service > /dev/null 2>&1 || true' EXIT
+
 echo "== Dừng inventory-service"
 docker compose stop inventory-service
 
@@ -61,7 +64,6 @@ after=$(available)
 [ "$after" -eq $((before - 1)) ] || fail "tồn kho $PRODUCT phải giảm đúng 1 (trước $before, sau $after)"
 
 echo "== Dừng inventory-db (inventory-service vẫn chạy)"
-trap 'docker compose start inventory-db inventory-service > /dev/null 2>&1 || true' EXIT
 docker compose stop inventory-db
 
 echo "== GET /products khi Inventory DB dừng -> 503"
