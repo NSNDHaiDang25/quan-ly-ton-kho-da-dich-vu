@@ -347,7 +347,7 @@ Idempotent chỉ áp dụng giữa Order và Inventory. `POST /orders` thì khô
 - **Chọn**: số lượng trong `Products` dùng cột hệ thống `xmin` của PostgreSQL làm concurrency token, xung đột thì đọc lại và thử lại.
 - **Lý do**: phần lớn đơn đặt sản phẩm khác nhau nên hiếm khi xung đột, không phải khoá từ lúc đọc (`SELECT ... FOR UPDATE`). `xmin` có sẵn, không cần thêm cột phiên bản tự quản lý. EF Core hỗ trợ trực tiếp.
 - **Đánh đổi**: khi rất nhiều đơn dồn vào một sản phẩm thì phải thử lại nhiều lần. Giới hạn 10 lần, thời gian chờ ngẫu nhiên tăng dần giúp các đơn bớt va nhau.
-- `Orders` cũng dùng `xmin` để request và worker không ghi đè trạng thái của nhau: bên lưu sau nhận lỗi xung đột và bỏ kết quả của mình.
+- `Orders` cũng dùng `xmin` để request và worker không ghi đè trạng thái của nhau: bên lưu sau nhận lỗi xung đột và bỏ kết quả của mình (worker bỏ qua đơn; request đọc lại trạng thái đã lưu để trả mã HTTP theo đó).
 
 ### Deadline và retry
 

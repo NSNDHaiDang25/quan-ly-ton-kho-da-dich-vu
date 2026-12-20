@@ -350,7 +350,7 @@ Khi một lời gọi hết deadline, Order Service không biết Inventory đã
 
 ### Đồng thời phía Order Service
 
-Request `POST /orders` và `OrderRecoveryWorker` có thể cùng xử lý một đơn (ví dụ đơn `Pending` bị coi là bỏ dở trong lúc request vẫn đang chờ Inventory). Bảng `Orders` cũng dùng `xmin`: bên lưu sau nhận `DbUpdateConcurrencyException` và bỏ kết quả của mình. Bên lưu sau **không** gọi `ReleaseStock`, vì nhờ idempotent cả hai bên nhận cùng một lần giữ hàng và bên lưu trước đã ghi `Confirmed` với chính lần giữ đó.
+Request `POST /orders` và `OrderRecoveryWorker` có thể cùng xử lý một đơn (ví dụ đơn `Pending` bị coi là bỏ dở trong lúc request vẫn đang chờ Inventory). Bảng `Orders` cũng dùng `xmin`: bên lưu sau nhận `DbUpdateConcurrencyException` và bỏ kết quả của mình: worker bỏ qua đơn, request đọc lại trạng thái đã lưu và trả mã HTTP theo trạng thái đó (không `500`). Bên lưu sau **không** gọi `ReleaseStock`, vì nhờ idempotent cả hai bên nhận cùng một lần giữ hàng và bên lưu trước đã ghi `Confirmed` với chính lần giữ đó.
 
 ## 8. Khả năng chịu lỗi
 
