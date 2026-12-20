@@ -62,7 +62,19 @@ public sealed class OrderProcessor(
         await db.SaveChangesAsync(ct);
         logger.LogInformation("Đã lưu đơn {OrderId} (Pending), {LineCount} dòng hàng", order.Id, order.Items.Count);
 
-        await ProcessAsync(order);
+        try
+        {
+            await ProcessAsync(order);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Worker đã coi đơn Pending này là bỏ dở (request chờ Inventory lâu hơn OrderProcessing:StalePendingSeconds)
+            // và lưu kết quả trước. Request bỏ kết quả của mình (không hoàn trả hàng, xem ProcessAsync), đọc lại trạng thái
+            // worker đã lưu để trả mã HTTP theo trạng thái đó thay vì để lỗi xung đột thành 500.
+            logger.LogInformation("Đơn {OrderId} vừa được luồng khác cập nhật, trả về trạng thái đã lưu", order.Id);
+            await db.Entry(order).ReloadAsync(CancellationToken.None);
+        }
+
         return order;
     }
 

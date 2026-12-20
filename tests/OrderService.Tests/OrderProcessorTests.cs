@@ -334,15 +334,31 @@ public sealed class OrderProcessorTests
     }
 
     [Fact]
-    public async Task CreateAsync_XungDotCapNhatDon_KhongHoanTraHang()
+    public async Task CreateAsync_XungDotCapNhatDon_KhongHoanTraHang_TraVeTrangThaiDaLuu()
     {
-        // Luồng khác (request hoặc worker) đã lưu đơn trước: không được hoàn trả lần giữ hàng mà luồng đó đã ghi nhận.
-        await using var db = NewDb(new FailingSaveChangesInterceptor(2, () => new DbUpdateConcurrencyException("Xung đột giả lập")));
+        // Request gặp Inventory lỗi (Failed) trong lúc worker coi đơn Pending là bỏ dở và lưu Confirmed trước.
+        // Request lưu sau gặp xung đột: không hoàn trả lần giữ hàng worker đã ghi nhận, không ném lỗi (thành 500)
+        // mà trả về đúng trạng thái worker đã lưu.
+        _inventory.OnReserve = _ => throw FakeInventoryGrpcClient.Error(StatusCode.Unavailable);
+        await using var db = NewDb(new FailingSaveChangesInterceptor(2, () =>
+        {
+            using var workerDb = NewDb();
+            var saved = workerDb.Orders.Single();
+            saved.Status = OrderStatus.Confirmed;
+            saved.ReservationId = "RES-WORKER";
+            saved.ProcessingAttempts = 1;
+            workerDb.SaveChanges();
+            return new DbUpdateConcurrencyException("Xung đột giả lập");
+        }));
 
-        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => CreateOrderAsync(NewProcessor(db)));
+        var order = await CreateOrderAsync(NewProcessor(db));
 
+        Assert.Equal(OrderStatus.Confirmed, order.Status);
+        Assert.Equal("RES-WORKER", order.ReservationId);
+        Assert.Null(order.NextRetryAt);
         Assert.Single(_inventory.ReserveCalls);
         Assert.Empty(_inventory.ReleaseCalls);
+        Assert.Equal(OrderStatus.Confirmed, (await LoadAsync(order.Id)).Status);
     }
 
     [Fact]
