@@ -1,4 +1,5 @@
-﻿# Chạy nhanh Inventory Service + Order Service trên máy local (không cần Docker).
+﻿# Chạy nhanh Inventory Service + Order Service bằng .NET SDK (để debug).
+# Cần Docker Desktop đang bật: script tự chạy hai database PostgreSQL bằng Docker Compose.
 # Cách dùng:  .\run-local.ps1            (mở trình duyệt tới /products)
 #             .\run-local.ps1 -NoBrowser
 param([switch]$NoBrowser)
@@ -9,6 +10,13 @@ Set-Location $PSScriptRoot
 Write-Host '==> Build solution...' -ForegroundColor Cyan
 dotnet build InventorySystem.slnx -v q --nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Write-Host '==> Bật Inventory DB, Order DB (Docker Compose)...' -ForegroundColor Cyan
+docker compose up -d --wait inventory-db order-db
+if ($LASTEXITCODE -ne 0) {
+    Write-Host 'Không bật được database. Kiểm tra Docker Desktop đã chạy chưa.' -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 
 $services = @(
     @{ Name = 'InventoryService'; Health = 'http://127.0.0.1:5010/health' },
