@@ -1,0 +1,18 @@
+# Không đưa output build trên máy host vào image:
+# obj/project.assets.json của Windows sẽ ghi đè kết quả dotnet restore trong container.
+**/bin/
+**/obj/
+
+# Không cần cho build image
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+docs/
+**/*.user
+**/TestResults/
+
+# Bí mật / cấu hình môi trường
+.env
+**/*.local.json
