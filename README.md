@@ -217,6 +217,18 @@ ORDER_RETRY_DELAY_SECONDS=3 ORDER_RECOVERY_INTERVAL_SECONDS=2 ./scripts/demo.sh 
 
 ### Chạy trực tiếp bằng .NET SDK (để debug)
 
+Trên Windows, `run-local.ps1` build solution, bật hai database bằng Docker Compose, chạy mỗi service trong một cửa sổ riêng rồi mở `/products` (thêm `-NoBrowser` để không mở trình duyệt):
+
+```powershell
+.\run-local.ps1
+```
+
+Hoặc chạy từng phần (cần bật database trước):
+
+```bash
+docker compose up -d --wait inventory-db order-db
+```
+
 ```bash
 dotnet run --project src/InventoryService   # http://localhost:5010, gRPC http://localhost:5011
 dotnet run --project src/OrderService       # http://localhost:5020
@@ -545,6 +557,7 @@ Mọi cấu hình phụ thuộc môi trường nằm ngoài mã nguồn: `appset
 │   └── DEMO.md                     # Kịch bản demo
 ├── .github/workflows/build.yml     # CI: job dotnet (build, xUnit, kiểm tra migration), job docker (các script kiểm thử)
 ├── docker-compose.yml
+├── run-local.ps1                   # Windows: chạy hai service bằng .NET SDK, database bằng Docker Compose
 ├── .env.example                    # Biến môi trường cho docker compose (cp .env.example .env)
 └── InventorySystem.slnx
 ```
