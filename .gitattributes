@@ -1,0 +1,3 @@
+# Mọi file văn bản dùng LF (khớp .editorconfig), kể cả trên Windows:
+# script .sh có CRLF sẽ không chạy được trong bash/Docker.
+* text=auto eol=lf
